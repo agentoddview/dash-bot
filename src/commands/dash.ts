@@ -1,0 +1,229 @@
+import { ButtonInteraction, ChatInputCommandInteraction, SlashCommandBuilder } from "discord.js";
+import { getPlayers, getServerById, getServers, getSummary, PlayerInfo } from "../api.js";
+import { checkPermissions } from "../permissions.js";
+import {
+  buildServersEmbed,
+  buildServerEmbed,
+  buildStatusEmbed,
+  buildWhoEmbed
+} from "../ui/embeds.js";
+import {
+  buildServerLinkButton,
+  buildServersButtons,
+  decodeServersCustomId,
+  ServersPageParams
+} from "../ui/components.js";
+
+export function dashCommandDefinition() {
+  return new SlashCommandBuilder()
+    .setName("dash")
+    .setDescription("Super Donator+ NetDash commands")
+    .addSubcommand((sub) =>
+      sub.setName("status").setDescription("Show NetDash summary")
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("servers")
+        .setDescription("List active servers")
+        .addIntegerOption((opt) =>
+          opt
+            .setName("page")
+            .setDescription("Page number")
+            .setMinValue(1)
+        )
+        .addStringOption((opt) =>
+          opt
+            .setName("sort")
+            .setDescription("Sort order")
+            .addChoices(
+              { name: "players", value: "players" },
+              { name: "name", value: "name" }
+            )
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("server")
+        .setDescription("Get a single server")
+        .addStringOption((opt) =>
+          opt.setName("serverid").setDescription("Server id").setRequired(true)
+        )
+    )
+    .addSubcommand((sub) =>
+      sub
+        .setName("who")
+        .setDescription("Find a player by Roblox userId or name")
+        .addStringOption((opt) =>
+          opt.setName("query").setDescription("Roblox userId or name").setRequired(true)
+        )
+    );
+}
+
+export async function handleDashCommand(interaction: ChatInputCommandInteraction) {
+  try {
+    const allowed = await checkPermissions(interaction.user.id);
+    if (!allowed) {
+      await interaction.reply({ content: "Super Donator+ only.", ephemeral: true });
+      return;
+    }
+  } catch (err) {
+    console.error("permissions check failed", err);
+    await interaction.reply({
+      content: "Permissions check failed. Try again in a minute.",
+      ephemeral: true
+    });
+    return;
+  }
+
+  const subcommand = interaction.options.getSubcommand();
+  if (subcommand === "status") {
+    await handleStatus(interaction);
+    return;
+  }
+  if (subcommand === "servers") {
+    await handleServers(interaction);
+    return;
+  }
+  if (subcommand === "server") {
+    await handleServer(interaction);
+    return;
+  }
+  if (subcommand === "who") {
+    await handleWho(interaction);
+  }
+}
+
+export async function handleServersButton(interaction: ButtonInteraction) {
+  const params = decodeServersCustomId(interaction.customId);
+  if (!params) {
+    return;
+  }
+  try {
+    const allowed = await checkPermissions(interaction.user.id);
+    if (!allowed) {
+      await interaction.reply({ content: "Super Donator+ only.", ephemeral: true });
+      return;
+    }
+  } catch (err) {
+    console.error("permissions check failed", err);
+    await interaction.reply({
+      content: "Permissions check failed. Try again in a minute.",
+      ephemeral: true
+    });
+    return;
+  }
+
+  try {
+    const data = await getServers();
+    const embed = buildServersEmbed(data, params.page, params.sort);
+    const buttons = buildServersButtons(embed.page, embed.totalPages, params.sort);
+    await interaction.update({ embeds: [embed.embed], components: buttons });
+  } catch (err) {
+    console.error("servers fetch failed", err);
+    await interaction.reply({
+      content: "Could not load servers right now. Try again soon.",
+      ephemeral: true
+    });
+  }
+}
+
+async function handleStatus(interaction: ChatInputCommandInteraction) {
+  try {
+    const summary = await getSummary();
+    const embed = buildStatusEmbed(summary);
+    await interaction.reply({ embeds: [embed], ephemeral: true });
+  } catch (err) {
+    console.error("summary fetch failed", err);
+    await interaction.reply({
+      content: "Could not load summary right now. Try again soon.",
+      ephemeral: true
+    });
+  }
+}
+
+async function handleServers(interaction: ChatInputCommandInteraction) {
+  const page = interaction.options.getInteger("page") ?? 1;
+  const sort = (interaction.options.getString("sort") ?? "players") as ServersPageParams["sort"];
+
+  try {
+    const data = await getServers();
+    const embed = buildServersEmbed(data, page, sort);
+    const buttons = buildServersButtons(embed.page, embed.totalPages, sort);
+    await interaction.reply({ embeds: [embed.embed], components: buttons, ephemeral: true });
+  } catch (err) {
+    console.error("servers fetch failed", err);
+    await interaction.reply({
+      content: "Could not load servers right now. Try again soon.",
+      ephemeral: true
+    });
+  }
+}
+
+async function handleServer(interaction: ChatInputCommandInteraction) {
+  const serverId = interaction.options.getString("serverid", true);
+
+  try {
+    const data = await getServerById(serverId);
+    if (!data) {
+      await interaction.reply({ content: "Server not found.", ephemeral: true });
+      return;
+    }
+    const embed = buildServerEmbed(data, serverId);
+    await interaction.reply({ embeds: [embed], components: buildServerLinkButton(serverId), ephemeral: true });
+  } catch (err) {
+    console.error("server fetch failed", err);
+    await interaction.reply({
+      content: "Could not load that server right now. Try again soon.",
+      ephemeral: true
+    });
+  }
+}
+
+async function handleWho(interaction: ChatInputCommandInteraction) {
+  const query = interaction.options.getString("query", true).trim();
+  const isNumeric = /^[0-9]+$/.test(query);
+
+  try {
+    const players = await getPlayers();
+    const matches = findPlayers(players, query, isNumeric);
+    if (!matches.ok) {
+      await interaction.reply({ content: matches.message, ephemeral: true });
+      return;
+    }
+    if (matches.players.length === 0) {
+      await interaction.reply({ content: "No matching players found.", ephemeral: true });
+      return;
+    }
+    const embed = buildWhoEmbed(matches.players, query);
+    await interaction.reply({ embeds: [embed], ephemeral: true });
+  } catch (err) {
+    console.error("players fetch failed", err);
+    await interaction.reply({
+      content: "Could not load players right now. Try again soon.",
+      ephemeral: true
+    });
+  }
+}
+
+function findPlayers(players: PlayerInfo[], query: string, isNumeric: boolean) {
+  if (isNumeric) {
+    const userId = Number(query);
+    const matches = players.filter((player) => Number(player.userId) === userId);
+    return { ok: true as const, players: matches };
+  }
+
+  if (players.length > 2000) {
+    return {
+      ok: false as const,
+      message: "Too many players to search by name right now. Use Roblox userId."
+    };
+  }
+
+  const q = query.toLowerCase();
+  const matches = players.filter((player) => {
+    const username = player.username?.toLowerCase() ?? "";
+    const displayName = player.displayName?.toLowerCase() ?? "";
+    return username.includes(q) || displayName.includes(q);
+  });
+  return { ok: true as const, players: matches };
+}

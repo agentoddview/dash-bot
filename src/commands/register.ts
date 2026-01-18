@@ -1,0 +1,30 @@
+import { REST, Routes } from "discord.js";
+import { env } from "../env.js";
+import { dashCommandDefinition } from "./dash.js";
+
+async function registerCommands() {
+  const rest = new REST({ version: "10" }).setToken(env.DISCORD_TOKEN);
+  const commands = [dashCommandDefinition().toJSON()];
+
+  if (env.COMMAND_SCOPE === "guild") {
+    if (!env.DISCORD_GUILD_ID) {
+      throw new Error("DISCORD_GUILD_ID is required for guild scope");
+    }
+    await rest.put(Routes.applicationGuildCommands(env.DISCORD_CLIENT_ID, env.DISCORD_GUILD_ID), {
+      body: commands
+    });
+    return;
+  }
+
+  await rest.put(Routes.applicationCommands(env.DISCORD_CLIENT_ID), { body: commands });
+}
+
+registerCommands().then(
+  () => {
+    console.log("Commands registered");
+  },
+  (err) => {
+    console.error(err);
+    process.exit(1);
+  }
+);
