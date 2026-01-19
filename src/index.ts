@@ -1,6 +1,15 @@
 import { Client, Events, GatewayIntentBits, Interaction } from "discord.js";
 import { env } from "./env.js";
-import { handleDashCommand, handleServersButton } from "./commands/dash.js";
+import {
+  handleDashCommand,
+  handleHealthCommand,
+  handlePlayerCommand,
+  handleServersButton,
+  handleServersCommand,
+  handleSummaryCommand
+} from "./commands/dash.js";
+import { registerCommands } from "./commands/register.js";
+import { buildNoticeEmbed } from "./ui/embeds.js";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
@@ -11,8 +20,24 @@ client.once(Events.ClientReady, (ready) => {
 client.on(Events.InteractionCreate, async (interaction: Interaction) => {
   try {
     if (interaction.isChatInputCommand()) {
-      if (interaction.commandName === "dash") {
-        await handleDashCommand(interaction);
+      switch (interaction.commandName) {
+        case "dash":
+          await handleDashCommand(interaction);
+          break;
+        case "summary":
+          await handleSummaryCommand(interaction);
+          break;
+        case "servers":
+          await handleServersCommand(interaction);
+          break;
+        case "player":
+          await handlePlayerCommand(interaction);
+          break;
+        case "health":
+          await handleHealthCommand(interaction);
+          break;
+        default:
+          break;
       }
       return;
     }
@@ -23,14 +48,31 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
     console.error("interaction error", err);
     if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
       await interaction.reply({
-        content: "Something went wrong. Try again soon.",
+        embeds: [buildNoticeEmbed("NetDashBot", "Something went wrong. Try again soon.")],
         ephemeral: true
       });
     }
   }
 });
 
+void registerCommandsIfReady();
+
 client.login(env.DISCORD_TOKEN).catch((err) => {
   console.error("login failed", err);
   process.exit(1);
 });
+
+async function registerCommandsIfReady() {
+  const scope = env.COMMAND_SCOPE;
+  if (scope === "guild" && !env.DISCORD_GUILD_ID) {
+    console.log("Command registration skipped (guild scope requires DISCORD_GUILD_ID).");
+    return;
+  }
+
+  try {
+    await registerCommands();
+    console.log(`Command registration ran (${scope}).`);
+  } catch (err) {
+    console.error("Command registration failed", err);
+  }
+}

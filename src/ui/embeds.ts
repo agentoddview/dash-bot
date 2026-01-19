@@ -35,6 +35,18 @@ export function buildStatusEmbed(summary: Summary) {
   return embed;
 }
 
+export function buildHealthEmbed() {
+  return new EmbedBuilder()
+    .setTitle("NetDashBot Health")
+    .setDescription("OK");
+}
+
+export function buildNoticeEmbed(title: string, message: string) {
+  return new EmbedBuilder()
+    .setTitle(title)
+    .setDescription(message);
+}
+
 export function buildServersEmbed(servers: ServerInfo[], page: number, sort: "players" | "name") {
   const sorted = [...servers].sort((a, b) => {
     if (sort === "name") {
