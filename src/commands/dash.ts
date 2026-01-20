@@ -1,5 +1,5 @@
 import { ButtonInteraction, ChatInputCommandInteraction, SlashCommandBuilder } from "discord.js";
-import { getPlayers, getServerById, getServers, getSummary, PlayerInfo } from "../api.js";
+import { getPlayers, getServerById, getServersRaw, getSummary, PlayerInfo } from "../api.js";
 import { checkPermissions } from "../permissions.js";
 import {
   buildHealthEmbed,
@@ -170,7 +170,7 @@ export async function handleServersButton(interaction: ButtonInteraction) {
   }
 
   try {
-    const data = await getServers();
+    const data = await fetchServersForList();
     const embed = buildServersEmbed(data, params.page, params.sort);
     const buttons = buildServersButtons(embed.page, embed.totalPages, params.sort);
     await interaction.update({ embeds: [embed.embed], components: buttons });
@@ -202,7 +202,7 @@ async function handleServers(interaction: ChatInputCommandInteraction) {
   const sort = (interaction.options.getString("sort") ?? "players") as ServersPageParams["sort"];
 
   try {
-    const data = await getServers();
+    const data = await fetchServersForList();
     const embed = buildServersEmbed(data, page, sort);
     const buttons = buildServersButtons(embed.page, embed.totalPages, sort);
     await interaction.reply({ embeds: [embed.embed], components: buttons, ephemeral: true });
@@ -291,6 +291,42 @@ function findPlayers(players: PlayerInfo[], query: string, isNumeric: boolean) {
     return username.includes(q) || displayName.includes(q);
   });
   return { ok: true as const, players: matches };
+}
+
+let serversShapeLogged = false;
+
+async function fetchServersForList() {
+  const raw = await getServersRaw();
+  const servers = normalizeServersPayload(raw);
+  if (!serversShapeLogged) {
+    serversShapeLogged = true;
+    if (Array.isArray(raw)) {
+      console.log("servers payload top-level keys: [array]");
+    } else if (raw && typeof raw === "object") {
+      console.log("servers payload top-level keys:", Object.keys(raw));
+    } else {
+      console.log("servers payload top-level keys: [non-object]");
+    }
+    const sample = servers[0];
+    if (sample) {
+      console.log("servers payload sample:", JSON.stringify(sample).slice(0, 800));
+    }
+  }
+  return servers;
+}
+
+function normalizeServersPayload(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is Record<string, unknown> => isRecord(item));
+  }
+  if (isRecord(raw) && Array.isArray(raw.servers)) {
+    return raw.servers.filter((item): item is Record<string, unknown> => isRecord(item));
+  }
+  return [];
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 async function ensurePermissions(

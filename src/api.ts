@@ -35,7 +35,7 @@ const summaryCache = {
 
 const serversCache = {
   at: 0,
-  value: null as ServerInfo[] | null
+  value: null as unknown
 };
 
 const baseHeaders = {
@@ -81,11 +81,19 @@ export async function getSummary(): Promise<Summary> {
 }
 
 export async function getServers(): Promise<ServerInfo[]> {
+  const raw = await getServersRaw();
+  const servers = normalizeServersPayload(raw);
+  return servers
+    .map((server) => toServerInfo(server))
+    .filter((server): server is ServerInfo => Boolean(server.id));
+}
+
+export async function getServersRaw(): Promise<unknown> {
   const now = Date.now();
-  if (serversCache.value && now - serversCache.at < 5000) {
+  if (serversCache.value !== null && now - serversCache.at < 5000) {
     return serversCache.value;
   }
-  const data = await fetchJson<ServerInfo[]>(`${env.NETDASH_API_BASE}/servers`);
+  const data = await fetchJson<unknown>(`${env.NETDASH_API_BASE}/servers`);
   serversCache.value = data;
   serversCache.at = now;
   return data;
@@ -96,11 +104,101 @@ export async function getServerById(serverId: string): Promise<ServerInfo | null
     const data = await fetchJson<ServerInfo>(`${env.NETDASH_API_BASE}/servers/${encodeURIComponent(serverId)}`);
     return data;
   } catch {
-    const servers = await getServers();
-    return servers.find((server) => server.id === serverId) ?? null;
+    const raw = await getServersRaw();
+    const servers = normalizeServersPayload(raw);
+    const match = servers.find((server) => {
+      const id = pickString(server, ["id", "serverId"]);
+      return id === serverId;
+    });
+    return match ? toServerInfo(match) : null;
   }
 }
 
 export async function getPlayers(): Promise<PlayerInfo[]> {
   return fetchJson<PlayerInfo[]>(`${env.NETDASH_API_BASE}/players`);
+}
+
+function normalizeServersPayload(raw: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(raw)) {
+    return raw.filter((item): item is Record<string, unknown> => isRecord(item));
+  }
+  if (isRecord(raw) && Array.isArray(raw.servers)) {
+    return raw.servers.filter((item): item is Record<string, unknown> => isRecord(item));
+  }
+  return [];
+}
+
+function toServerInfo(server: Record<string, unknown>): ServerInfo {
+  const id = pickString(server, ["id", "serverId"]) ?? "";
+  const name = pickString(server, ["name", "serverName"]);
+  const players = pickNumber(server, ["playerCount", "count"]) ?? getPlayersLength(server.players);
+  const roleBreakdown = pickRoleBreakdown(server, ["roleBreakdown", "roleCounts", "roles"]);
+  const lastSeen = pickString(server, ["lastSeen"]);
+  const lastUpdated = pickString(server, ["lastUpdated", "updatedAt"]);
+  return {
+    id,
+    name,
+    players,
+    roleBreakdown,
+    lastSeen,
+    lastUpdated
+  };
+}
+
+function pickString(source: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+  }
+  return undefined;
+}
+
+function pickNumber(source: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === "string" && value.trim().length > 0) {
+      const num = Number(value);
+      if (Number.isFinite(num)) {
+        return num;
+      }
+    }
+  }
+  return undefined;
+}
+
+function getPlayersLength(value: unknown) {
+  if (Array.isArray(value)) {
+    return value.length;
+  }
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  return 0;
+}
+
+function pickRoleBreakdown(source: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = source[key];
+    if (isRecord(value)) {
+      const cleaned = Object.fromEntries(
+        Object.entries(value).filter((entry): entry is [string, number] => typeof entry[1] === "number")
+      );
+      if (Object.keys(cleaned).length > 0) {
+        return cleaned;
+      }
+    }
+  }
+  return undefined;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }

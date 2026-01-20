@@ -47,12 +47,12 @@ export function buildNoticeEmbed(title: string, message: string) {
     .setDescription(message);
 }
 
-export function buildServersEmbed(servers: ServerInfo[], page: number, sort: "players" | "name") {
+export function buildServersEmbed(servers: Array<Record<string, unknown>>, page: number, sort: "players" | "name") {
   const sorted = [...servers].sort((a, b) => {
     if (sort === "name") {
-      return (a.name ?? "").localeCompare(b.name ?? "");
+      return getServerName(a).localeCompare(getServerName(b));
     }
-    return (b.players ?? 0) - (a.players ?? 0);
+    return getPlayerCount(b) - getPlayerCount(a);
   });
 
   const totalPages = Math.max(1, Math.ceil(sorted.length / 5));
@@ -61,19 +61,97 @@ export function buildServersEmbed(servers: ServerInfo[], page: number, sort: "pl
   const slice = sorted.slice(start, start + 5);
 
   const lines = slice.map((server) => {
-    const name = server.name ? `${server.name} (${server.id})` : server.id;
-    const players = server.players ?? 0;
-    const roles = formatRoleBreakdown(server.roleBreakdown);
-    return roles
-      ? `**${name}** - ${players} players\n${roles}`
-      : `**${name}** - ${players} players`;
+    const name = getServerName(server);
+    const players = getPlayerCount(server);
+    const roles = formatRoleBreakdown(extractRoleCounts(server));
+    const last = getLastSeenOrUpdated(server);
+    const parts = [`**${name}**`, `${players} players`];
+    if (roles) {
+      parts.push(roles);
+    }
+    if (last) {
+      parts.push(last);
+    }
+    return parts.join(" — ");
   });
 
   const embed = new EmbedBuilder()
     .setTitle(`Servers (${currentPage}/${totalPages})`)
-    .setDescription(lines.length ? lines.join("\n\n") : "No servers online.");
+    .setDescription(lines.length ? lines.join("\n") : "No servers online.");
 
   return { embed, page: currentPage, totalPages };
+}
+
+function getServerName(server: Record<string, unknown>) {
+  return (
+    pickString(server, ["name", "serverName", "id", "serverId"]) ??
+    "(unknown server)"
+  );
+}
+
+function getPlayerCount(server: Record<string, unknown>) {
+  const direct = pickNumber(server, ["playerCount", "count", "players"]);
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (Array.isArray(server.players)) {
+    return server.players.length;
+  }
+  return 0;
+}
+
+function getLastSeenOrUpdated(server: Record<string, unknown>) {
+  return pickString(server, ["lastSeen", "updatedAt", "lastUpdated"]);
+}
+
+function extractRoleCounts(server: Record<string, unknown>) {
+  const breakdown = pickRecord(server, ["roleBreakdown", "roleCounts", "roles"]);
+  if (!breakdown) {
+    return undefined;
+  }
+  const filtered = Object.fromEntries(
+    Object.entries(breakdown).filter((entry): entry is [string, number] => typeof entry[1] === "number")
+  );
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+function pickString(source: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+  }
+  return undefined;
+}
+
+function pickNumber(source: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return value;
+    }
+    if (typeof value === "string" && value.trim().length > 0) {
+      const num = Number(value);
+      if (Number.isFinite(num)) {
+        return num;
+      }
+    }
+  }
+  return undefined;
+}
+
+function pickRecord(source: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "object" && value !== null) {
+      return value as Record<string, unknown>;
+    }
+  }
+  return undefined;
 }
 
 export function buildServerEmbed(server: ServerInfo, serverId: string) {
