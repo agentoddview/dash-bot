@@ -2,16 +2,17 @@
   AutocompleteInteraction,
   ButtonInteraction,
   ChatInputCommandInteraction,
+  EmbedBuilder,
   SlashCommandBuilder
 } from "discord.js";
-import { getPlayers, getServerRawById, getServersRaw, PlayerInfo } from "../api.js";
+import { botPlayerDetail, botPlayerSearch, BotPlayerSearchItem, getServerRawById, getServersRaw } from "../api.js";
+import { env } from "../env.js";
 import { checkPermissions } from "../permissions.js";
 import {
   buildHealthEmbed,
   buildNoticeEmbed,
   buildServerCardEmbed,
-  buildServersEmbed,
-  buildWhoEmbed
+  buildServersEmbed
 } from "../ui/embeds.js";
 import {
   buildServerJoinButtons,
@@ -21,22 +22,12 @@ import {
 } from "../ui/components.js";
 import { getServerColor } from "../ui/colors.js";
 
-type LivePlayer = {
-  username: string;
-  userId?: string;
-  serverName?: string;
-  serverId?: string;
-};
-
-type LivePlayersCache = {
+type WhoisSearchCacheEntry = {
   at: number;
-  players: LivePlayer[];
+  results: BotPlayerSearchItem[];
 };
 
-const livePlayersCache: LivePlayersCache = {
-  at: 0,
-  players: []
-};
+const whoisSearchCache = new Map<string, WhoisSearchCacheEntry>();
 
 export function serversCommandDefinition() {
   return new SlashCommandBuilder()
@@ -198,23 +189,18 @@ export async function handleWhoisAutocomplete(interaction: AutocompleteInteracti
     return;
   }
 
+  const query = String(focused.value ?? "").trim();
+  if (!query) {
+    await interaction.respond([]);
+    return;
+  }
+
   try {
-    const players = await getLivePlayers();
-    const query = focused.value.toLowerCase();
-    const matches = players
-      .filter((player) => player.username.toLowerCase().startsWith(query))
-      .slice(0, 25)
-      .map((player) => {
-        const serverColor = player.serverId ? getServerColor(player.serverId).name : null;
-        const label = serverColor ? `${player.username} - ${serverColor}` : `${player.username} (online)`;
-        return {
-          name: label,
-          value: player.username
-        };
-      });
-    await interaction.respond(matches);
+    const results = await getWhoisSearchResults(query);
+    const choices = results.slice(0, 25).map((player) => buildWhoisChoice(player));
+    await interaction.respond(choices);
   } catch (err) {
-    console.error("player autocomplete failed", err);
+    console.error("whois autocomplete failed", err);
     await interaction.respond([]);
   }
 }
@@ -265,27 +251,45 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
 }
 
 async function handleWho(interaction: ChatInputCommandInteraction) {
-  const query = interaction.options.getString("query", true).trim();
-  const isNumeric = /^[0-9]+$/.test(query);
+  const userId = interaction.options.getString("query", true).trim();
 
   try {
-    const livePlayers = await getLivePlayers();
-    const matches = findPlayers(livePlayers, query, isNumeric);
-    if (matches.players.length === 0 && matches.suggestions.length === 0) {
-      logPlayerMiss(query, livePlayers);
+    const detail = await botPlayerDetail(userId);
+    if (!detail) {
       await interaction.reply({
-        embeds: [buildNoticeEmbed("NetDash Player", "No matching players found.")]
+        embeds: [buildNoticeEmbed("NetDash Player", "Player not found.")]
       });
       return;
     }
-    if (matches.suggestions.length > 0) {
-      const suggestions = matches.suggestions.join(", ");
-      await interaction.reply({
-        embeds: [buildNoticeEmbed("NetDash Player", `No exact match. Suggestions: ${suggestions}`)]
-      });
-      return;
-    }
-    const embed = buildWhoEmbed(matches.players as PlayerInfo[], query);
+
+    const username = detail.username ?? `User ${detail.userId}`;
+    const profileUrl = `${env.FRONTEND_BASE_URL.replace(/\/$/, "")}/players/${encodeURIComponent(detail.userId)}`;
+    const status = formatPlayerStatus(detail.online, detail.serverId);
+    const lastSeen = formatRelativeTime(detail.lastSeen) ?? "-";
+    const totalPlayTime = detail.totalPlayTimeSeconds !== undefined
+      ? formatPlayTime(detail.totalPlayTimeSeconds)
+      : "-";
+    const lastCash = detail.lastCash !== undefined ? formatCurrency(detail.lastCash) : "-";
+    const groupRank = Number.isFinite(detail.groupRank) ? String(detail.groupRank) : "-";
+
+    const embed = new EmbedBuilder()
+      .setTitle(username)
+      .setDescription(`[Open in NetDash](${profileUrl})`)
+      .addFields(
+        { name: "Status", value: status, inline: true },
+        { name: "Last seen", value: lastSeen, inline: true },
+        { name: "Total play time", value: totalPlayTime, inline: true },
+        { name: "Last cash", value: lastCash, inline: true },
+        { name: "Group rank", value: groupRank, inline: true }
+      );
+
+    const cashLines = formatCashLogLines(detail.cashLogs, 8);
+    embed.addFields({
+      name: "Recent Cash",
+      value: cashLines.length > 0 ? cashLines.join("\n") : "No recent cash activity.",
+      inline: false
+    });
+
     await interaction.reply({ embeds: [embed] });
   } catch (err) {
     console.error("players fetch failed", err);
@@ -295,88 +299,113 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
   }
 }
 
-function findPlayers(players: LivePlayer[], query: string, isNumeric: boolean) {
-  if (isNumeric) {
-    const userId = query.trim();
-    const matches = players.filter((player) => player.userId === userId);
-    return { ok: true as const, players: matches, suggestions: [] as string[] };
-  }
-
-  const normalized = query.toLowerCase();
-  const exact = players.filter((player) => player.username.toLowerCase() === normalized);
-  if (exact.length > 0) {
-    return { ok: true as const, players: exact, suggestions: [] as string[] };
-  }
-
-  const startsWith = players.filter((player) => player.username.toLowerCase().startsWith(normalized));
-  if (startsWith.length > 0) {
-    return {
-      ok: true as const,
-      players: [],
-      suggestions: startsWith.slice(0, 10).map((player) => player.username)
-    };
-  }
-
-  return { ok: true as const, players: [], suggestions: [] as string[] };
-}
-
-async function getLivePlayers() {
+async function getWhoisSearchResults(query: string) {
   const now = Date.now();
-  if (now - livePlayersCache.at < 3000) {
-    return livePlayersCache.players;
+  const key = query.toLowerCase();
+  const cached = whoisSearchCache.get(key);
+  if (cached && now - cached.at < 3000) {
+    return cached.results;
   }
-
-  const rawServers = await getServersRaw();
-  const servers = normalizeServersPayload(rawServers);
-  const playersFromServers = extractPlayersFromServers(servers);
-
-  if (playersFromServers.length > 0) {
-    livePlayersCache.at = now;
-    livePlayersCache.players = playersFromServers;
-    return playersFromServers;
-  }
-
-  const fallbackPlayers = await getPlayers();
-  const normalized = fallbackPlayers.map((player) => normalizePlayer(player));
-  livePlayersCache.at = now;
-  livePlayersCache.players = normalized;
-  return normalized;
+  const results = await botPlayerSearch(query);
+  whoisSearchCache.set(key, { at: now, results });
+  return results;
 }
 
-function extractPlayersFromServers(servers: Array<Record<string, unknown>>) {
-  const players: LivePlayer[] = [];
-  for (const server of servers) {
-    const serverName = pickString(server, ["name", "serverName"]);
-    const serverId = pickString(server, ["id", "serverId"]);
-    const list = Array.isArray(server.players) ? server.players : [];
-    for (const item of list) {
-      if (!isRecord(item)) {
-        continue;
-      }
-      const normalized = normalizePlayer(item);
-      players.push({
-        ...normalized,
-        serverName: serverName ?? normalized.serverName,
-        serverId: serverId ?? normalized.serverId
-      });
+function buildWhoisChoice(player: BotPlayerSearchItem) {
+  const username = player.username ?? `User ${player.userId}`;
+  const online = player.online === true;
+  let statusLabel = "Offline";
+  if (online) {
+    const serverLabel = player.serverId ? getServerColor(player.serverId).name : "Unknown";
+    statusLabel = player.serverId ? `Online - Server ${serverLabel}` : "Online";
+  } else {
+    const lastSeen = formatRelativeTime(player.lastSeen) ?? "unknown";
+    statusLabel = `Offline - last seen ${lastSeen}`;
+  }
+
+  const label = `${username} (${statusLabel})`;
+  return {
+    name: truncateLabel(label, 100),
+    value: player.userId
+  };
+}
+
+function formatPlayerStatus(online: boolean | undefined, serverId?: string) {
+  if (online) {
+    if (serverId) {
+      const colorLabel = getServerColor(serverId).name;
+      return `Online - Server ${colorLabel}`;
     }
+    return "Online";
   }
-  return players.filter((player) => player.username.length > 0);
+  return "Offline";
 }
 
-function normalizePlayer(player: Record<string, unknown> | PlayerInfo): LivePlayer {
-  const username =
-    pickString(player as Record<string, unknown>, ["username", "name", "displayName"]) ??
-    "";
-  const userId = pickString(player as Record<string, unknown>, ["userId", "robloxUserId"]);
-  const serverName = pickString(player as Record<string, unknown>, ["serverName"]);
-  const serverId = pickString(player as Record<string, unknown>, ["serverId"]);
-  return { username, userId, serverName, serverId };
+function formatCashLogLines(logs: Array<{ amount?: number; createdAt?: string; source?: string }>, max: number) {
+  return logs
+    .filter((entry) => entry.amount !== undefined)
+    .slice(0, max)
+    .map((entry) => {
+      const signed = formatSignedNumber(entry.amount as number);
+      const base = entry.source ? `(${signed}, ${entry.source})` : signed;
+      const time = entry.createdAt ? formatRelativeTime(entry.createdAt) : null;
+      return time ? `${base} - ${time}` : base;
+    });
 }
 
-function logPlayerMiss(query: string, players: LivePlayer[]) {
-  const sample = players.slice(0, 3).map((player) => player.username);
-  console.log(`player lookup miss: query="${query}" livePlayers=${players.length} sample=${JSON.stringify(sample)}`);
+function formatSignedNumber(value: number) {
+  const formatter = new Intl.NumberFormat("en-US");
+  const abs = Math.abs(value);
+  const prefix = value >= 0 ? "+" : "-";
+  return `${prefix}${formatter.format(abs)}`;
+}
+
+function formatCurrency(value: number) {
+  const formatter = new Intl.NumberFormat("en-US");
+  return `$${formatter.format(value)}`;
+}
+
+function formatPlayTime(seconds: number) {
+  const safe = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const hours = Math.floor(safe / 3600);
+  const minutes = Math.floor((safe % 3600) / 60);
+  if (hours > 0) {
+    return `${hours}h ${minutes}m`;
+  }
+  return `${minutes}m`;
+}
+
+function formatRelativeTime(value?: string) {
+  if (!value) {
+    return null;
+  }
+  const unix = toUnixSeconds(value);
+  if (!unix) {
+    return null;
+  }
+  return `<t:${unix}:R>`;
+}
+
+function toUnixSeconds(value: string | number) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value);
+  }
+  const asNumber = Number(value);
+  if (Number.isFinite(asNumber)) {
+    return asNumber > 1e12 ? Math.floor(asNumber / 1000) : Math.floor(asNumber);
+  }
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return null;
+  }
+  return Math.floor(parsed / 1000);
+}
+
+function truncateLabel(value: string, maxLength: number) {
+  if (value.length <= maxLength) {
+    return value;
+  }
+  return value.slice(0, maxLength);
 }
 
 let serversShapeLogged = false;
