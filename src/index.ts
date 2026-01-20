@@ -1,15 +1,13 @@
-import { Client, Events, GatewayIntentBits, Interaction } from "discord.js";
+﻿import { Client, Events, GatewayIntentBits, Interaction } from "discord.js";
 import { env } from "./env.js";
 import {
-  handleDashCommand,
   handleHealthCommand,
-  handlePlayerCommand,
-  handlePlayerAutocomplete,
   handleServersButton,
   handleServersCommand,
   handleServerAutocomplete,
   handleServerCommand,
-  handleSummaryCommand
+  handleWhoisAutocomplete,
+  handleWhoisCommand
 } from "./commands/dash.js";
 import { registerCommands } from "./commands/register.js";
 import { buildNoticeEmbed } from "./ui/embeds.js";
@@ -24,20 +22,14 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
   try {
     if (interaction.isChatInputCommand()) {
       switch (interaction.commandName) {
-        case "dash":
-          await handleDashCommand(interaction);
-          break;
-        case "summary":
-          await handleSummaryCommand(interaction);
-          break;
         case "servers":
           await handleServersCommand(interaction);
           break;
         case "server":
           await handleServerCommand(interaction);
           break;
-        case "player":
-          await handlePlayerCommand(interaction);
+        case "whois":
+          await handleWhoisCommand(interaction);
           break;
         case "health":
           await handleHealthCommand(interaction);
@@ -52,8 +44,8 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
         case "server":
           await handleServerAutocomplete(interaction);
           break;
-        case "player":
-          await handlePlayerAutocomplete(interaction);
+        case "whois":
+          await handleWhoisAutocomplete(interaction);
           break;
         default:
           await interaction.respond([]);

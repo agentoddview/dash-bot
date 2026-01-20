@@ -1,23 +1,16 @@
-import {
+ï»¿import {
   AutocompleteInteraction,
   ButtonInteraction,
   ChatInputCommandInteraction,
   SlashCommandBuilder
 } from "discord.js";
-import {
-  getPlayers,
-  getServerRawById,
-  getServersRaw,
-  getSummary,
-  PlayerInfo
-} from "../api.js";
+import { getPlayers, getServerRawById, getServersRaw, PlayerInfo } from "../api.js";
 import { checkPermissions } from "../permissions.js";
 import {
   buildHealthEmbed,
   buildNoticeEmbed,
   buildServerCardEmbed,
   buildServersEmbed,
-  buildStatusEmbed,
   buildWhoEmbed
 } from "../ui/embeds.js";
 import {
@@ -45,61 +38,25 @@ const livePlayersCache: LivePlayersCache = {
   players: []
 };
 
-export function dashCommandDefinition() {
-  return new SlashCommandBuilder()
-    .setName("dash")
-    .setDescription("Super Donator+ NetDash commands")
-    .addSubcommand((sub) =>
-      sub.setName("status").setDescription("Show NetDash summary")
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName("servers")
-        .setDescription("List active servers")
-        .addIntegerOption((opt) =>
-          opt
-            .setName("page")
-            .setDescription("Page number")
-            .setMinValue(1)
-        )
-        .addStringOption((opt) =>
-          opt
-            .setName("sort")
-            .setDescription("Sort order")
-            .addChoices(
-              { name: "players", value: "players" },
-              { name: "name", value: "name" }
-            )
-        )
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName("server")
-        .setDescription("Get a single server")
-        .addStringOption((opt) =>
-          opt.setName("serverid").setDescription("Server id").setRequired(true)
-        )
-    )
-    .addSubcommand((sub) =>
-      sub
-        .setName("who")
-        .setDescription("Find a player by Roblox userId or name")
-        .addStringOption((opt) =>
-          opt.setName("query").setDescription("Roblox userId or name").setRequired(true)
-        )
-    );
-}
-
-export function summaryCommandDefinition() {
-  return new SlashCommandBuilder()
-    .setName("summary")
-    .setDescription("Show NetDash summary");
-}
-
 export function serversCommandDefinition() {
   return new SlashCommandBuilder()
     .setName("servers")
-    .setDescription("List active servers");
+    .setDescription("List active servers")
+    .addIntegerOption((opt) =>
+      opt
+        .setName("page")
+        .setDescription("Page number")
+        .setMinValue(1)
+    )
+    .addStringOption((opt) =>
+      opt
+        .setName("sort")
+        .setDescription("Sort order")
+        .addChoices(
+          { name: "players", value: "players" },
+          { name: "name", value: "name" }
+        )
+    );
 }
 
 export function serverCommandDefinition() {
@@ -115,9 +72,9 @@ export function serverCommandDefinition() {
     );
 }
 
-export function playerCommandDefinition() {
+export function whoisCommandDefinition() {
   return new SlashCommandBuilder()
-    .setName("player")
+    .setName("whois")
     .setDescription("Find a player by Roblox userId or name")
     .addStringOption((opt) =>
       opt
@@ -134,47 +91,14 @@ export function healthCommandDefinition() {
     .setDescription("Check NetDashBot health");
 }
 
-export async function handleDashCommand(interaction: ChatInputCommandInteraction) {
-  const allowed = await ensurePermissions(interaction);
-  if (!allowed) {
-    return;
-  }
-
-  const subcommand = interaction.options.getSubcommand();
-  if (subcommand === "status") {
-    await handleStatus(interaction);
-    return;
-  }
-  if (subcommand === "servers") {
-    const page = interaction.options.getInteger("page") ?? 1;
-    const sort = (interaction.options.getString("sort") ?? "players") as ServersPageParams["sort"];
-    await handleServers(interaction, page, sort);
-    return;
-  }
-  if (subcommand === "server") {
-    const serverId = interaction.options.getString("serverid", true);
-    await handleServerById(interaction, serverId);
-    return;
-  }
-  if (subcommand === "who") {
-    await handleWho(interaction);
-  }
-}
-
-export async function handleSummaryCommand(interaction: ChatInputCommandInteraction) {
-  const allowed = await ensurePermissions(interaction);
-  if (!allowed) {
-    return;
-  }
-  await handleStatus(interaction);
-}
-
 export async function handleServersCommand(interaction: ChatInputCommandInteraction) {
   const allowed = await ensurePermissions(interaction);
   if (!allowed) {
     return;
   }
-  await handleServers(interaction, 1, "players");
+  const page = interaction.options.getInteger("page") ?? 1;
+  const sort = (interaction.options.getString("sort") ?? "players") as ServersPageParams["sort"];
+  await handleServers(interaction, page, sort);
 }
 
 export async function handleServerCommand(interaction: ChatInputCommandInteraction) {
@@ -190,7 +114,7 @@ export async function handleServerCommand(interaction: ChatInputCommandInteracti
   await handleServerById(interaction, serverId);
 }
 
-export async function handlePlayerCommand(interaction: ChatInputCommandInteraction) {
+export async function handleWhoisCommand(interaction: ChatInputCommandInteraction) {
   const allowed = await ensurePermissions(interaction);
   if (!allowed) {
     return;
@@ -262,7 +186,7 @@ export async function handleServerAutocomplete(interaction: AutocompleteInteract
   }
 }
 
-export async function handlePlayerAutocomplete(interaction: AutocompleteInteraction) {
+export async function handleWhoisAutocomplete(interaction: AutocompleteInteraction) {
   const focused = interaction.options.getFocused(true);
   if (focused.name !== "query") {
     await interaction.respond([]);
@@ -276,9 +200,10 @@ export async function handlePlayerAutocomplete(interaction: AutocompleteInteract
       .filter((player) => player.username.toLowerCase().startsWith(query))
       .slice(0, 25)
       .map((player) => {
-        const serverLabel = player.serverName ? `${player.serverName}` : "server";
+        const serverColor = player.serverId ? getServerColor(player.serverId).name : null;
+        const label = serverColor ? `${player.username} - ${serverColor}` : `${player.username} (online)`;
         return {
-          name: `${player.username} (${serverLabel})`,
+          name: label,
           value: player.username
         };
       });
@@ -286,19 +211,6 @@ export async function handlePlayerAutocomplete(interaction: AutocompleteInteract
   } catch (err) {
     console.error("player autocomplete failed", err);
     await interaction.respond([]);
-  }
-}
-
-async function handleStatus(interaction: ChatInputCommandInteraction) {
-  try {
-    const summary = await getSummary();
-    const embed = buildStatusEmbed(summary);
-    await interaction.reply({ embeds: [embed] });
-  } catch (err) {
-    console.error("summary fetch failed", err);
-    await interaction.reply({
-      embeds: [buildNoticeEmbed("NetDash Summary", "Could not load summary right now. Try again soon.")]
-    });
   }
 }
 
@@ -530,7 +442,7 @@ function pickNumber(source: Record<string, unknown>, keys: string[]) {
 function formatServerAutocompleteName(serverId: string, count: number) {
   const color = getServerColor(serverId);
   const shortId = serverId.slice(0, 8);
-  const name = `Server ${color.name} — ${shortId} (${count}p)`;
+  const name = `Server ${color.name} - ${shortId} (${count}p)`;
   if (name.length <= 100) {
     return name;
   }
@@ -581,3 +493,5 @@ function permissionMessage(reason?: string) {
       return "You do not have access to this command.";
   }
 }
+
+

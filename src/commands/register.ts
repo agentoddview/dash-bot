@@ -1,23 +1,19 @@
-import { REST, Routes } from "discord.js";
+﻿import { REST, Routes } from "discord.js";
 import { fileURLToPath } from "url";
 import { env } from "../env.js";
 import {
-  dashCommandDefinition,
   healthCommandDefinition,
-  playerCommandDefinition,
   serverCommandDefinition,
   serversCommandDefinition,
-  summaryCommandDefinition
+  whoisCommandDefinition
 } from "./dash.js";
 
 export async function registerCommands() {
   const rest = new REST({ version: "10" }).setToken(env.DISCORD_TOKEN);
   const commands = [
-    dashCommandDefinition().toJSON(),
-    summaryCommandDefinition().toJSON(),
     serversCommandDefinition().toJSON(),
     serverCommandDefinition().toJSON(),
-    playerCommandDefinition().toJSON(),
+    whoisCommandDefinition().toJSON(),
     healthCommandDefinition().toJSON()
   ];
 
