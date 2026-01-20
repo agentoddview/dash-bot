@@ -1,5 +1,5 @@
 import { EmbedBuilder } from "discord.js";
-import { PlayerInfo, ServerInfo, Summary } from "../api.js";
+import { PlayerInfo, Summary } from "../api.js";
 
 function formatRoleBreakdown(breakdown?: Record<string, number>) {
   if (!breakdown) {
@@ -60,26 +60,41 @@ export function buildServersEmbed(servers: Array<Record<string, unknown>>, page:
   const start = (currentPage - 1) * 5;
   const slice = sorted.slice(start, start + 5);
 
-  const lines = slice.map((server) => {
-    const name = getServerName(server);
-    const players = getPlayerCount(server);
-    const roles = formatRoleBreakdown(extractRoleCounts(server));
-    const last = getLastSeenOrUpdated(server);
-    const parts = [`**${name}**`, `${players} players`];
-    if (roles) {
-      parts.push(roles);
-    }
-    if (last) {
-      parts.push(last);
-    }
-    return parts.join(" â€” ");
-  });
+  const embeds = slice.map((server) => buildServerCardEmbed(server));
 
-  const embed = new EmbedBuilder()
-    .setTitle(`Servers (${currentPage}/${totalPages})`)
-    .setDescription(lines.length ? lines.join("\n") : "No servers online.");
+  return { embeds, page: currentPage, totalPages, servers: slice };
+}
 
-  return { embed, page: currentPage, totalPages };
+export function buildServerCardEmbed(server: Record<string, unknown>) {
+  const serverId = getServerId(server);
+  const serverName = getServerName(server);
+  const shortId = serverId ? serverId.slice(0, 8) : "unknown";
+  const label = serverName === "(unknown server)" && serverId ? shortId : serverName;
+
+  const embed = new EmbedBuilder().setTitle(label);
+
+  const details: string[] = [];
+  if (serverId) {
+    details.push(`ID: \`${serverId}\``);
+  }
+  details.push(`Players: ${getPlayerCount(server)}`);
+  const updated = getLastSeenOrUpdated(server);
+  if (updated) {
+    details.push(`Updated: ${updated}`);
+  }
+  if (details.length > 0) {
+    embed.setDescription(details.join("\n"));
+  }
+
+  const players = getPlayersList(server).slice(0, 10);
+  if (players.length > 0) {
+    const lines = players.map((player) => formatPlayerLine(player));
+    embed.addFields({ name: "Top Players", value: lines.join("\n"), inline: false });
+  } else {
+    embed.addFields({ name: "Top Players", value: "No players listed.", inline: false });
+  }
+
+  return embed;
 }
 
 function getServerName(server: Record<string, unknown>) {
@@ -87,6 +102,10 @@ function getServerName(server: Record<string, unknown>) {
     pickString(server, ["name", "serverName", "id", "serverId"]) ??
     "(unknown server)"
   );
+}
+
+function getServerId(server: Record<string, unknown>) {
+  return pickString(server, ["id", "serverId"]);
 }
 
 function getPlayerCount(server: Record<string, unknown>) {
@@ -101,18 +120,82 @@ function getPlayerCount(server: Record<string, unknown>) {
 }
 
 function getLastSeenOrUpdated(server: Record<string, unknown>) {
-  return pickString(server, ["lastSeen", "updatedAt", "lastUpdated"]);
+  const value = pickString(server, ["lastSeen", "updatedAt", "lastUpdated"]);
+  const unix = value ? toUnixSeconds(value) : null;
+  if (!unix) {
+    return value ?? undefined;
+  }
+  return `<t:${unix}:R>`;
 }
 
-function extractRoleCounts(server: Record<string, unknown>) {
-  const breakdown = pickRecord(server, ["roleBreakdown", "roleCounts", "roles"]);
-  if (!breakdown) {
-    return undefined;
+function getPlayersList(server: Record<string, unknown>) {
+  const candidates = pickArray(server, ["players", "playerList", "activePlayers"]);
+  if (candidates) {
+    return candidates.filter((item): item is Record<string, unknown> => isRecord(item));
   }
-  const filtered = Object.fromEntries(
-    Object.entries(breakdown).filter((entry): entry is [string, number] => typeof entry[1] === "number")
-  );
-  return Object.keys(filtered).length > 0 ? filtered : undefined;
+  return [];
+}
+
+function formatPlayerLine(player: Record<string, unknown>) {
+  const name = pickString(player, ["username", "displayName"]) ?? "Unknown";
+  const role = pickString(player, ["role", "team", "roleName"]);
+  const emoji = getRoleEmoji(role);
+  const parts = [`**${name}**`, `${emoji}${role ? ` ${role}` : ""}`];
+
+  const vehicle = pickString(player, ["vehicle", "bus", "train"]);
+  if (vehicle) {
+    parts.push(`?? ${vehicle}`);
+  }
+  const speed = pickNumber(player, ["speed", "mph"]);
+  if (speed !== undefined) {
+    parts.push(`?? ${speed} mph`);
+  }
+  const route = pickString(player, ["routeCode", "route", "routeId"]);
+  if (route) {
+    parts.push(`??? ${route}`);
+  }
+  const miles = pickNumber(player, ["miles", "distance"]);
+  if (miles !== undefined) {
+    parts.push(`??? ${miles} mi`);
+  }
+  const cash = pickNumber(player, ["cash", "money"]);
+  if (cash !== undefined) {
+    parts.push(`?? ${cash}`);
+  }
+
+  return parts.join(" • ");
+}
+
+function getRoleEmoji(role: string | undefined) {
+  if (!role) {
+    return "??";
+  }
+  const normalized = role.toLowerCase();
+  if (normalized.includes("operator") || normalized.includes("driver")) {
+    return "??";
+  }
+  if (normalized.includes("staff") || normalized.includes("admin") || normalized.includes("mod")) {
+    return "???";
+  }
+  if (normalized.includes("police") || normalized.includes("law")) {
+    return "??";
+  }
+  if (normalized.includes("passenger") || normalized.includes("rider")) {
+    return "??";
+  }
+  return "??";
+}
+
+function toUnixSeconds(value: string) {
+  const asNumber = Number(value);
+  if (Number.isFinite(asNumber)) {
+    return asNumber > 1e12 ? Math.floor(asNumber / 1000) : Math.floor(asNumber);
+  }
+  const parsed = Date.parse(value);
+  if (Number.isNaN(parsed)) {
+    return null;
+  }
+  return Math.floor(parsed / 1000);
 }
 
 function pickString(source: Record<string, unknown>, keys: string[]) {
@@ -144,38 +227,18 @@ function pickNumber(source: Record<string, unknown>, keys: string[]) {
   return undefined;
 }
 
-function pickRecord(source: Record<string, unknown>, keys: string[]) {
+function pickArray(source: Record<string, unknown>, keys: string[]) {
   for (const key of keys) {
     const value = source[key];
-    if (typeof value === "object" && value !== null) {
-      return value as Record<string, unknown>;
+    if (Array.isArray(value)) {
+      return value;
     }
   }
   return undefined;
 }
 
-export function buildServerEmbed(server: ServerInfo, serverId: string) {
-  const title = server.name ? `${server.name} (${serverId})` : `Server ${serverId}`;
-  const embed = new EmbedBuilder().setTitle(title);
-
-  embed.addFields({
-    name: "Players",
-    value: String(server.players ?? 0),
-    inline: true
-  });
-
-  const roles = formatRoleBreakdown(server.roleBreakdown);
-  if (roles) {
-    embed.addFields({ name: "Role Breakdown", value: roles, inline: false });
-  }
-  if (server.lastSeen) {
-    embed.addFields({ name: "Last Seen", value: server.lastSeen, inline: false });
-  }
-  if (server.lastUpdated) {
-    embed.addFields({ name: "Last Updated", value: server.lastUpdated, inline: false });
-  }
-
-  return embed;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
 }
 
 export function buildWhoEmbed(players: PlayerInfo[], query: string) {

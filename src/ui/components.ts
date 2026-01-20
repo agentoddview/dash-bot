@@ -58,3 +58,50 @@ export function buildServerLinkButton(serverId: string) {
   );
   return [row];
 }
+
+export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) {
+  const buttons = servers.flatMap((server) => {
+    const placeId = pickString(server, ["placeId", "placeID", "place_id"]);
+    const jobId = pickString(server, ["jobId", "gameInstanceId", "instanceId"]);
+    const serverId = pickString(server, ["id", "serverId"]) ?? "unknown";
+    const shortId = serverId.slice(0, 8);
+
+    const rowButtons: ButtonBuilder[] = [];
+    if (placeId && jobId) {
+      rowButtons.push(
+        new ButtonBuilder()
+          .setLabel(`Join ${shortId}`)
+          .setStyle(ButtonStyle.Link)
+          .setURL(`roblox://placeId=${encodeURIComponent(placeId)}&gameInstanceId=${encodeURIComponent(jobId)}`)
+      );
+    }
+    if (placeId) {
+      rowButtons.push(
+        new ButtonBuilder()
+          .setLabel(`Open ${shortId}`)
+          .setStyle(ButtonStyle.Link)
+          .setURL(`https://www.roblox.com/games/${encodeURIComponent(placeId)}/`)
+      );
+    }
+    return rowButtons;
+  });
+
+  const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
+  for (let i = 0; i < buttons.length; i += 5) {
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(i, i + 5)));
+  }
+  return rows;
+}
+
+function pickString(source: Record<string, unknown>, keys: string[]) {
+  for (const key of keys) {
+    const value = source[key];
+    if (typeof value === "string" && value.trim().length > 0) {
+      return value;
+    }
+    if (typeof value === "number" && Number.isFinite(value)) {
+      return String(value);
+    }
+  }
+  return undefined;
+}

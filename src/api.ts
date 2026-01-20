@@ -114,8 +114,47 @@ export async function getServerById(serverId: string): Promise<ServerInfo | null
   }
 }
 
+export async function getServerRawById(serverId: string): Promise<Record<string, unknown> | null> {
+  try {
+    const data = await fetchJson<Record<string, unknown>>(
+      `${env.NETDASH_API_BASE}/servers/${encodeURIComponent(serverId)}`
+    );
+    return isRecord(data) ? data : null;
+  } catch {
+    const raw = await getServersRaw();
+    const servers = normalizeServersPayload(raw);
+    return servers.find((server) => pickString(server, ["id", "serverId"]) === serverId) ?? null;
+  }
+}
+
 export async function getPlayers(): Promise<PlayerInfo[]> {
   return fetchJson<PlayerInfo[]>(`${env.NETDASH_API_BASE}/players`);
+}
+
+export async function searchPlayers(query: string): Promise<Array<{ userId?: string | number; username?: string }>> {
+  const url = `${env.NETDASH_API_BASE}/players/search?q=${encodeURIComponent(query)}`;
+  try {
+    const data = await fetchJson<unknown>(url);
+    if (Array.isArray(data)) {
+      return data
+        .filter((item): item is Record<string, unknown> => isRecord(item))
+        .map((item) => ({
+          userId: item.userId as string | number | undefined,
+          username: item.username as string | undefined
+        }));
+    }
+    if (isRecord(data) && Array.isArray(data.players)) {
+      return data.players
+        .filter((item): item is Record<string, unknown> => isRecord(item))
+        .map((item) => ({
+          userId: item.userId as string | number | undefined,
+          username: item.username as string | undefined
+        }));
+    }
+  } catch {
+    return [];
+  }
+  return [];
 }
 
 function normalizeServersPayload(raw: unknown): Array<Record<string, unknown>> {

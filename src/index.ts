@@ -4,8 +4,11 @@ import {
   handleDashCommand,
   handleHealthCommand,
   handlePlayerCommand,
+  handlePlayerAutocomplete,
   handleServersButton,
   handleServersCommand,
+  handleServerAutocomplete,
+  handleServerCommand,
   handleSummaryCommand
 } from "./commands/dash.js";
 import { registerCommands } from "./commands/register.js";
@@ -30,6 +33,9 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
         case "servers":
           await handleServersCommand(interaction);
           break;
+        case "server":
+          await handleServerCommand(interaction);
+          break;
         case "player":
           await handlePlayerCommand(interaction);
           break;
@@ -41,6 +47,20 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
       }
       return;
     }
+    if (interaction.isAutocomplete()) {
+      switch (interaction.commandName) {
+        case "server":
+          await handleServerAutocomplete(interaction);
+          break;
+        case "player":
+          await handlePlayerAutocomplete(interaction);
+          break;
+        default:
+          await interaction.respond([]);
+          break;
+      }
+      return;
+    }
     if (interaction.isButton()) {
       await handleServersButton(interaction);
     }
@@ -48,8 +68,7 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
     console.error("interaction error", err);
     if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
       await interaction.reply({
-        embeds: [buildNoticeEmbed("NetDashBot", "Something went wrong. Try again soon.")],
-        ephemeral: true
+        embeds: [buildNoticeEmbed("NetDashBot", "Something went wrong. Try again soon.")]
       });
     }
   }

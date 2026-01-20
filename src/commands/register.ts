@@ -5,6 +5,7 @@ import {
   dashCommandDefinition,
   healthCommandDefinition,
   playerCommandDefinition,
+  serverCommandDefinition,
   serversCommandDefinition,
   summaryCommandDefinition
 } from "./dash.js";
@@ -15,6 +16,7 @@ export async function registerCommands() {
     dashCommandDefinition().toJSON(),
     summaryCommandDefinition().toJSON(),
     serversCommandDefinition().toJSON(),
+    serverCommandDefinition().toJSON(),
     playerCommandDefinition().toJSON(),
     healthCommandDefinition().toJSON()
   ];
