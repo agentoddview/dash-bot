@@ -29,6 +29,10 @@ export function decodeServersCustomId(customId: string): ServersPageParams | nul
 }
 
 export function buildServersButtons(page: number, totalPages: number, sort: ServersPageParams["sort"]) {
+  if (!Number.isFinite(totalPages) || totalPages <= 1) {
+    return [];
+  }
+
   const prev = new ButtonBuilder()
     .setCustomId(encodeServersCustomId({ page: Math.max(1, page - 1), sort }))
     .setLabel("Prev")
