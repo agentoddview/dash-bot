@@ -7,7 +7,19 @@
   InteractionReplyOptions,
   SlashCommandBuilder
 } from "discord.js";
-import { botPlayerDetail, botPlayerSearch, BotPlayerSearchItem, getServerRawById, getServersRaw } from "../api.js";
+import {
+  botPlayerSearch,
+  EntitlementCatalogItem,
+  getEntitlementsCatalog,
+  getPlayerCashLog,
+  getPlayerDetail,
+  getPlayerEntitlements,
+  getServerRawById,
+  getServersRaw,
+  PlayerCashLogItem,
+  PlayerDetail,
+  PlayerEntitlementItem
+} from "../api.js";
 import { env } from "../env.js";
 import { checkPermissions } from "../permissions.js";
 import {
@@ -24,9 +36,9 @@ import {
 } from "../ui/components.js";
 import { getServerColor } from "../ui/colors.js";
 
-type WhoisSearchCacheEntry = {
+export type WhoisSearchCacheEntry = {
   at: number;
-  results: BotPlayerSearchItem[];
+  results: Array<{ userId: string; username?: string; online?: boolean; lastSeen?: string; serverId?: string }>;
 };
 
 const whoisSearchCache = new Map<string, WhoisSearchCacheEntry>();
@@ -114,6 +126,7 @@ export async function handleWhoisCommand(interaction: ChatInputCommandInteractio
   if (!allowed) {
     return;
   }
+  await interaction.deferReply();
   await handleWho(interaction);
 }
 
@@ -255,10 +268,16 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
 }
 
 async function handleWho(interaction: ChatInputCommandInteraction) {
-  const userId = interaction.options.getString("query", true).trim();
+  const robloxUserId = interaction.options.getString("query", true).trim();
 
   try {
-    const detail = await botPlayerDetail(userId);
+    const [detail, cashLog, entitlements, catalog] = await Promise.all([
+      getPlayerDetail(robloxUserId),
+      getPlayerCashLog(robloxUserId, 10),
+      getPlayerEntitlements(robloxUserId),
+      getEntitlementsCatalog()
+    ]);
+
     if (!detail) {
       await replyOrEdit(interaction, {
         embeds: [buildNoticeEmbed("NetDash Player", "Player not found.")]
@@ -266,34 +285,7 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
       return;
     }
 
-    const username = detail.username ?? `User ${detail.userId}`;
-    const profileUrl = `${env.FRONTEND_BASE_URL.replace(/\/$/, "")}/players/${encodeURIComponent(detail.userId)}`;
-    const status = formatPlayerStatus(detail.online, detail.serverId);
-    const lastSeen = formatRelativeTime(detail.lastSeen) ?? "-";
-    const totalPlayTime = detail.totalPlayTimeSeconds !== undefined
-      ? formatPlayTime(detail.totalPlayTimeSeconds)
-      : "-";
-    const lastCash = detail.lastCash !== undefined ? formatCurrency(detail.lastCash) : "-";
-    const groupRank = Number.isFinite(detail.groupRank) ? String(detail.groupRank) : "-";
-
-    const embed = new EmbedBuilder()
-      .setTitle(username)
-      .setDescription(`[Open in NetDash](${profileUrl})`)
-      .addFields(
-        { name: "Status", value: status, inline: true },
-        { name: "Last seen", value: lastSeen, inline: true },
-        { name: "Total play time", value: totalPlayTime, inline: true },
-        { name: "Last cash", value: lastCash, inline: true },
-        { name: "Group rank", value: groupRank, inline: true }
-      );
-
-    const cashLines = formatCashLogLines(detail.cashLogs, 8);
-    embed.addFields({
-      name: "Recent Cash",
-      value: cashLines.length > 0 ? cashLines.join("\n") : "No recent cash activity.",
-      inline: false
-    });
-
+    const embed = buildPlayerDetailEmbed(detail, cashLog, entitlements, catalog);
     await replyOrEdit(interaction, { embeds: [embed] });
   } catch (err) {
     console.error("players fetch failed", err);
@@ -301,6 +293,60 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
       embeds: [buildNoticeEmbed("NetDash Player", "Could not load players right now. Try again soon.")]
     });
   }
+}
+
+function buildPlayerDetailEmbed(
+  detail: PlayerDetail,
+  cashLog: PlayerCashLogItem[],
+  entitlements: PlayerEntitlementItem[],
+  catalog: EntitlementCatalogItem[]
+) {
+  const username = detail.username ?? `User ${detail.userId}`;
+  const profileUrl = `${env.FRONTEND_BASE_URL.replace(/\/$/, "")}/players/${encodeURIComponent(detail.userId)}`;
+  const status = formatPlayerStatus(detail.online, detail.serverId);
+  const lastSeen = formatRelativeTime(detail.lastSeen) ?? "-";
+  const totalPlayTime = detail.totalPlayTimeSeconds !== undefined
+    ? formatPlayTime(detail.totalPlayTimeSeconds)
+    : "-";
+  const lastCash = detail.lastCash !== undefined ? formatCurrency(detail.lastCash) : "-";
+  const groupRank = Number.isFinite(detail.groupRank) ? String(detail.groupRank) : "-";
+
+  const embed = new EmbedBuilder()
+    .setTitle(username)
+    .setDescription(`[Open in NetDash](${profileUrl})`)
+    .addFields(
+      { name: "Status", value: status, inline: true },
+      { name: "Last seen", value: lastSeen, inline: true },
+      { name: "Total play time", value: totalPlayTime, inline: true },
+      { name: "Last cash", value: lastCash, inline: true },
+      { name: "Group rank", value: groupRank, inline: true }
+    );
+
+  const cashLines = buildCashLogLines(cashLog, 10);
+  embed.addFields({
+    name: "Recent Cash",
+    value: cashLines.length > 0 ? cashLines.join("\n") : "No recent cash activity.",
+    inline: false
+  });
+
+  const ownership = buildOwnershipSummary(entitlements, catalog, 5, 8);
+  embed.addFields({
+    name: "Ownership",
+    value: ownership.summary,
+    inline: false
+  });
+  embed.addFields({
+    name: "Top Buses",
+    value: ownership.busLines.length > 0 ? ownership.busLines.join("\n") : "No buses listed.",
+    inline: false
+  });
+  embed.addFields({
+    name: "Top Wraps",
+    value: ownership.wrapLines.length > 0 ? ownership.wrapLines.join("\n") : "No wraps listed.",
+    inline: false
+  });
+
+  return embed;
 }
 
 async function getWhoisSearchResults(query: string) {
@@ -315,7 +361,7 @@ async function getWhoisSearchResults(query: string) {
   return results;
 }
 
-function buildWhoisChoice(player: BotPlayerSearchItem) {
+function buildWhoisChoice(player: { userId: string; username?: string; online?: boolean; lastSeen?: string; serverId?: string }) {
   const username = player.username ?? `User ${player.userId}`;
   const online = player.online === true;
   let statusLabel = "Offline";
@@ -334,6 +380,146 @@ function buildWhoisChoice(player: BotPlayerSearchItem) {
   };
 }
 
+function buildCashLogLines(cashLog: PlayerCashLogItem[], max: number) {
+  const lines = cashLog
+    .filter((entry) => entry.cash !== undefined)
+    .slice(0, max)
+    .map((entry) => {
+      const cash = formatCurrency(entry.cash as number);
+      const source = entry.source ? ` (${entry.source})` : "";
+      const time = entry.ts ? formatRelativeTime(entry.ts) : null;
+      return time ? `${cash}${source} - ${time}` : `${cash}${source}`;
+    });
+
+  return truncateLines(lines, 1024);
+}
+
+function buildOwnershipSummary(
+  entitlements: PlayerEntitlementItem[],
+  catalog: EntitlementCatalogItem[],
+  maxBuses: number,
+  maxWraps: number
+) {
+  const catalogMap = new Map(catalog.map((item) => [item.entitlementId, item]));
+  const buses: OwnershipEntry[] = [];
+  const wraps: OwnershipEntry[] = [];
+
+  for (const entry of entitlements) {
+    const item = catalogMap.get(entry.entitlementId);
+    const category = detectCategory(item);
+    const label = formatOwnershipLabel(entry.entitlementId, item, category);
+    const status = entry.owned ? "Owned" : "Access";
+    const updatedAt = entry.updatedAt;
+    const ownershipEntry: OwnershipEntry = { label, status, updatedAt };
+
+    if (category === "wrap") {
+      wraps.push(ownershipEntry);
+    } else {
+      buses.push(ownershipEntry);
+    }
+  }
+
+  const summary = buildOwnershipCounts(entitlements, catalogMap);
+  const busLines = formatOwnershipLines(buses, maxBuses);
+  const wrapLines = formatOwnershipLines(wraps, maxWraps);
+
+  return { summary, busLines, wrapLines };
+}
+
+type OwnershipEntry = {
+  label: string;
+  status: "Owned" | "Access";
+  updatedAt?: string;
+};
+
+function buildOwnershipCounts(
+  entitlements: PlayerEntitlementItem[],
+  catalogMap: Map<string, EntitlementCatalogItem>
+) {
+  let busesOwned = 0;
+  let busesAccess = 0;
+  let wrapsOwned = 0;
+  let wrapsAccess = 0;
+
+  for (const entry of entitlements) {
+    const item = catalogMap.get(entry.entitlementId);
+    const category = detectCategory(item);
+    if (category === "wrap") {
+      if (entry.owned) {
+        wrapsOwned += 1;
+      } else {
+        wrapsAccess += 1;
+      }
+    } else {
+      if (entry.owned) {
+        busesOwned += 1;
+      } else {
+        busesAccess += 1;
+      }
+    }
+  }
+
+  return `Buses: Owned ${busesOwned}, Access ${busesAccess}\nWraps: Owned ${wrapsOwned}, Access ${wrapsAccess}`;
+}
+
+function formatOwnershipLines(entries: OwnershipEntry[], max: number) {
+  const lines = entries.slice(0, max).map((entry) => {
+    const time = entry.updatedAt ? formatRelativeTime(entry.updatedAt) : null;
+    return time
+      ? `${entry.label} - ${entry.status} (last changed ${time})`
+      : `${entry.label} - ${entry.status}`;
+  });
+
+  return truncateLines(lines, 1024, entries.length > max);
+}
+
+function detectCategory(item?: EntitlementCatalogItem) {
+  if (!item) {
+    return "bus";
+  }
+  const type = item.type?.toLowerCase() ?? "";
+  if (type.includes("wrap")) {
+    return "wrap";
+  }
+  if (type.includes("bus") || type.includes("vehicle")) {
+    return "bus";
+  }
+  const name = item.name?.toLowerCase() ?? "";
+  if (name.includes("wrap")) {
+    return "wrap";
+  }
+  return "bus";
+}
+
+function formatOwnershipLabel(entitlementId: string, item: EntitlementCatalogItem | undefined, category: string) {
+  if (!item) {
+    return entitlementId;
+  }
+  const base = item.model ?? item.name ?? entitlementId;
+  if (category === "wrap" && item.busModel) {
+    return `${base} (${item.busModel})`;
+  }
+  return base;
+}
+
+function truncateLines(lines: string[], maxLength: number, forceMore = false) {
+  const result: string[] = [];
+  let total = 0;
+  for (const line of lines) {
+    const nextLength = total + line.length + (result.length > 0 ? 1 : 0);
+    if (nextLength > maxLength) {
+      result.push("(more...)");
+      return result;
+    }
+    result.push(line);
+    total = nextLength;
+  }
+  if (forceMore) {
+    result.push("(more...)");
+  }
+  return result;
+}
+
 function formatPlayerStatus(online: boolean | undefined, serverId?: string) {
   if (online) {
     if (serverId) {
@@ -343,25 +529,6 @@ function formatPlayerStatus(online: boolean | undefined, serverId?: string) {
     return "Online";
   }
   return "Offline";
-}
-
-function formatCashLogLines(logs: Array<{ amount?: number; createdAt?: string; source?: string }>, max: number) {
-  return logs
-    .filter((entry) => entry.amount !== undefined)
-    .slice(0, max)
-    .map((entry) => {
-      const signed = formatSignedNumber(entry.amount as number);
-      const base = entry.source ? `(${signed}, ${entry.source})` : signed;
-      const time = entry.createdAt ? formatRelativeTime(entry.createdAt) : null;
-      return time ? `${base} - ${time}` : base;
-    });
-}
-
-function formatSignedNumber(value: number) {
-  const formatter = new Intl.NumberFormat("en-US");
-  const abs = Math.abs(value);
-  const prefix = value >= 0 ? "+" : "-";
-  return `${prefix}${formatter.format(abs)}`;
 }
 
 function formatCurrency(value: number) {
@@ -379,8 +546,8 @@ function formatPlayTime(seconds: number) {
   return `${minutes}m`;
 }
 
-function formatRelativeTime(value?: string) {
-  if (!value) {
+function formatRelativeTime(value?: string | number | null) {
+  if (value === null || value === undefined) {
     return null;
   }
   const unix = toUnixSeconds(value);

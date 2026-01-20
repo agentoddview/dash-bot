@@ -56,6 +56,39 @@ export type BotPlayerDetail = {
   cashLogs: BotCashLog[];
 };
 
+export type PlayerDetail = {
+  userId: string;
+  username?: string;
+  online?: boolean;
+  lastSeen?: string;
+  serverId?: string;
+  serverName?: string;
+  totalPlayTimeSeconds?: number;
+  lastCash?: number;
+  groupRank?: number;
+};
+
+export type PlayerCashLogItem = {
+  cash?: number;
+  ts?: string | number;
+  source?: string;
+};
+
+export type PlayerEntitlementItem = {
+  entitlementId: string;
+  owned: boolean;
+  access: boolean;
+  updatedAt?: string;
+};
+
+export type EntitlementCatalogItem = {
+  entitlementId: string;
+  name?: string;
+  type?: string;
+  model?: string;
+  busModel?: string;
+};
+
 const summaryCache = {
   at: 0,
   value: null as Summary | null
@@ -64,6 +97,11 @@ const summaryCache = {
 const serversCache = {
   at: 0,
   value: null as unknown
+};
+
+const catalogCache = {
+  at: 0,
+  value: null as EntitlementCatalogItem[] | null
 };
 
 const baseHeaders = {
@@ -215,6 +253,55 @@ export async function botPlayerDetail(userId: string): Promise<BotPlayerDetail |
   return normalizeBotDetail(data, userId);
 }
 
+export async function getPlayerDetail(robloxUserId: string): Promise<PlayerDetail | null> {
+  const url = `${env.NETDASH_API_BASE}/players/${encodeURIComponent(robloxUserId)}`;
+  const res = await fetch(url, { headers: baseHeaders });
+  if (res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Request failed ${res.status}: ${text}`);
+  }
+  const data = (await res.json()) as unknown;
+  if (!isRecord(data)) {
+    return null;
+  }
+  return normalizePlayerDetail(data, robloxUserId);
+}
+
+export async function getPlayerCashLog(robloxUserId: string, limit = 10): Promise<PlayerCashLogItem[]> {
+  const url = `${env.NETDASH_API_BASE}/players/${encodeURIComponent(robloxUserId)}/cash-log?limit=${limit}`;
+  try {
+    const data = await fetchJson<unknown>(url);
+    return normalizeCashLog(data);
+  } catch {
+    return [];
+  }
+}
+
+export async function getPlayerEntitlements(robloxUserId: string): Promise<PlayerEntitlementItem[]> {
+  const url = `${env.NETDASH_API_BASE}/players/${encodeURIComponent(robloxUserId)}/entitlements`;
+  try {
+    const data = await fetchJson<unknown>(url);
+    return normalizePlayerEntitlements(data);
+  } catch {
+    return [];
+  }
+}
+
+export async function getEntitlementsCatalog(): Promise<EntitlementCatalogItem[]> {
+  const now = Date.now();
+  if (catalogCache.value && now - catalogCache.at < 10 * 60 * 1000) {
+    return catalogCache.value;
+  }
+  const data = await fetchJson<unknown>(`${env.NETDASH_API_BASE}/entitlements/catalog`);
+  const catalog = normalizeCatalog(data);
+  catalogCache.value = catalog;
+  catalogCache.at = now;
+  return catalog;
+}
+
 function extractPlayersList(data: unknown): Array<Record<string, unknown>> {
   if (Array.isArray(data)) {
     return data.filter((item): item is Record<string, unknown> => isRecord(item));
@@ -270,6 +357,124 @@ function normalizeBotDetail(item: Record<string, unknown>, fallbackUserId: strin
     groupRank,
     cashLogs
   };
+}
+
+function normalizePlayerDetail(item: Record<string, unknown>, fallbackUserId: string): PlayerDetail {
+  const userId = pickString(item, ["userId", "robloxUserId", "id"]) ?? fallbackUserId;
+  const username = pickString(item, ["username", "displayName", "name"]);
+  const online = pickOnline(item);
+  const lastSeen = pickString(item, ["lastSeen", "last_seen", "lastSeenAt", "updatedAt", "lastUpdated"]);
+  const serverId = pickString(item, ["serverId", "server_id"]);
+  const serverName = pickString(item, ["serverName", "server_name"]);
+  const totalPlayTimeSeconds = pickNumber(item, [
+    "totalPlayTimeSeconds",
+    "playTimeSeconds",
+    "total_play_time_seconds",
+    "totalPlaytimeSeconds"
+  ]);
+  const lastCash = pickNumber(item, ["lastCash", "last_cash", "cash"]);
+  const groupRank = pickNumber(item, ["groupRank", "group_rank", "rank"]);
+
+  return {
+    userId,
+    username,
+    online,
+    lastSeen,
+    serverId,
+    serverName,
+    totalPlayTimeSeconds,
+    lastCash,
+    groupRank
+  };
+}
+
+function normalizeCashLog(data: unknown): PlayerCashLogItem[] {
+  const list = Array.isArray(data)
+    ? data
+    : isRecord(data) && Array.isArray(data.logs)
+    ? data.logs
+    : isRecord(data) && Array.isArray(data.cashLog)
+    ? data.cashLog
+    : [];
+
+  return list
+    .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+    .map((entry) => {
+      const cash = pickNumber(entry, ["cash", "amount", "value", "balance"]);
+      const ts = pickString(entry, ["ts", "timestamp", "createdAt", "created_at", "time", "at"])
+        ?? pickNumber(entry, ["ts", "timestamp", "time", "at"]);
+      const source = pickString(entry, ["source", "type", "reason", "interval"]);
+      return { cash, ts, source };
+    })
+    .filter((entry) => entry.cash !== undefined || entry.ts !== undefined || entry.source !== undefined);
+}
+
+function normalizePlayerEntitlements(data: unknown): PlayerEntitlementItem[] {
+  if (Array.isArray(data)) {
+    return data
+      .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+      .map((entry) => normalizeEntitlementEntry(entry))
+      .filter((entry): entry is PlayerEntitlementItem => Boolean(entry));
+  }
+  if (isRecord(data)) {
+    const owned = Array.isArray(data.owned) ? data.owned : [];
+    const access = Array.isArray(data.access) ? data.access : [];
+    if (owned.length || access.length) {
+      const ownedEntries = owned
+        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+        .map((entry) => normalizeEntitlementEntry(entry, true));
+      const accessEntries = access
+        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+        .map((entry) => normalizeEntitlementEntry(entry, false));
+      return [...ownedEntries, ...accessEntries].filter((entry): entry is PlayerEntitlementItem => Boolean(entry));
+    }
+    if (Array.isArray(data.entitlements)) {
+      return data.entitlements
+        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+        .map((entry) => normalizeEntitlementEntry(entry))
+        .filter((entry): entry is PlayerEntitlementItem => Boolean(entry));
+    }
+  }
+  return [];
+}
+
+function normalizeEntitlementEntry(entry: Record<string, unknown>, ownedOverride?: boolean): PlayerEntitlementItem | null {
+  const entitlementId = pickString(entry, ["entitlementId", "id", "entitlement", "key", "sku"]);
+  if (!entitlementId) {
+    return null;
+  }
+  const owned = ownedOverride ?? pickBoolean(entry, ["owned", "isOwned"]) ?? false;
+  const access = !owned && (pickBoolean(entry, ["access", "hasAccess"]) ?? false);
+  const status = pickString(entry, ["status", "state"]);
+  const normalizedOwned = owned || status === "owned";
+  const normalizedAccess = access || status === "access";
+  const updatedAt = pickString(entry, ["updatedAt", "updated_at", "changedAt", "ts"]);
+  return {
+    entitlementId,
+    owned: normalizedOwned,
+    access: normalizedAccess,
+    updatedAt
+  };
+}
+
+function normalizeCatalog(data: unknown): EntitlementCatalogItem[] {
+  const list = Array.isArray(data)
+    ? data
+    : isRecord(data) && Array.isArray(data.items)
+    ? data.items
+    : [];
+
+  return list
+    .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+    .map((entry) => {
+      const entitlementId = pickString(entry, ["entitlementId", "id", "entitlement", "key", "sku"]) ?? "";
+      const name = pickString(entry, ["name", "title", "label"]);
+      const type = pickString(entry, ["type", "category", "kind", "itemType"]);
+      const model = pickString(entry, ["model", "modelName", "bus", "busModelName"]);
+      const busModel = pickString(entry, ["busModel", "busModelName", "busModelId", "busModelID", "bus"]);
+      return { entitlementId, name, type, model, busModel };
+    })
+    .filter((entry) => entry.entitlementId.length > 0);
 }
 
 function normalizeCashLogs(item: Record<string, unknown>): BotCashLog[] {
