@@ -26,6 +26,7 @@ import {
   decodeServersCustomId,
   ServersPageParams
 } from "../ui/components.js";
+import { getServerColor } from "../ui/colors.js";
 
 type LivePlayer = {
   username: string;
@@ -248,10 +249,9 @@ export async function handleServerAutocomplete(interaction: AutocompleteInteract
     const servers = normalizeServersPayload(raw);
     const choices = servers.slice(0, 25).map((server) => {
       const serverId = pickString(server, ["id", "serverId"]) ?? "unknown";
-      const shortId = serverId.slice(0, 8);
       const count = pickNumber(server, ["playerCount", "count", "players"]) ?? getPlayersLength(server.players);
       return {
-        name: `${shortId} — ${count} players`,
+        name: formatServerAutocompleteName(serverId, count),
         value: serverId
       };
     });
@@ -525,6 +525,16 @@ function pickNumber(source: Record<string, unknown>, keys: string[]) {
     }
   }
   return undefined;
+}
+
+function formatServerAutocompleteName(serverId: string, count: number) {
+  const color = getServerColor(serverId);
+  const shortId = serverId.slice(0, 8);
+  const name = `Server ${color.name} — ${shortId} (${count}p)`;
+  if (name.length <= 100) {
+    return name;
+  }
+  return name.slice(0, 100);
 }
 
 function getPlayersLength(value: unknown) {
