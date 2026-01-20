@@ -150,7 +150,7 @@ export async function handleServersButton(interaction: ButtonInteraction) {
       });
       return;
     }
-    const joinButtons = buildServerJoinButtons(result.servers);
+    const joinButtons = buildServerJoinButtons(result.servers, result.displayLabels);
     const paging = buildServersButtons(result.page, result.totalPages, params.sort);
     await interaction.update({ embeds: result.embeds, components: [...joinButtons, ...paging] });
   } catch (err) {
@@ -171,11 +171,16 @@ export async function handleServerAutocomplete(interaction: AutocompleteInteract
   try {
     const raw = await getServersRaw();
     const servers = normalizeServersPayload(raw);
+    const colorCounts = new Map<string, number>();
     const choices = servers.slice(0, 25).map((server) => {
       const serverId = pickString(server, ["id", "serverId"]) ?? "unknown";
       const count = pickNumber(server, ["playerCount", "count", "players"]) ?? getPlayersLength(server.players);
+      const colorName = getServerColor(serverId).name;
+      const next = (colorCounts.get(colorName) ?? 0) + 1;
+      colorCounts.set(colorName, next);
+      const displayColorName = next === 1 ? colorName : `${colorName} ${next}`;
       return {
-        name: formatServerAutocompleteName(serverId, count),
+        name: formatServerAutocompleteName(displayColorName, serverId, count),
         value: serverId
       };
     });
@@ -228,7 +233,7 @@ async function handleServers(
       });
       return;
     }
-    const joinButtons = buildServerJoinButtons(result.servers);
+    const joinButtons = buildServerJoinButtons(result.servers, result.displayLabels);
     const paging = buildServersButtons(result.page, result.totalPages, sort);
     await interaction.reply({ embeds: result.embeds, components: [...joinButtons, ...paging] });
   } catch (err) {
@@ -439,10 +444,9 @@ function pickNumber(source: Record<string, unknown>, keys: string[]) {
   return undefined;
 }
 
-function formatServerAutocompleteName(serverId: string, count: number) {
-  const color = getServerColor(serverId);
+function formatServerAutocompleteName(displayColorName: string, serverId: string, count: number) {
   const shortId = serverId.slice(0, 8);
-  const name = `Server ${color.name} - ${shortId} (${count}p)`;
+  const name = `Server ${displayColorName} - ${shortId} (${count}p)`;
   if (name.length <= 100) {
     return name;
   }
@@ -493,5 +497,3 @@ function permissionMessage(reason?: string) {
       return "You do not have access to this command.";
   }
 }
-
-

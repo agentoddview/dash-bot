@@ -1,4 +1,4 @@
-import { EmbedBuilder } from "discord.js";
+﻿import { EmbedBuilder } from "discord.js";
 import { PlayerInfo, Summary } from "../api.js";
 import { env } from "../env.js";
 import { getServerColor } from "./colors.js";
@@ -61,21 +61,23 @@ export function buildServersEmbed(servers: Array<Record<string, unknown>>, page:
   const currentPage = Math.min(Math.max(1, page), totalPages);
   const start = (currentPage - 1) * 5;
   const slice = sorted.slice(start, start + 5);
+  const displayLabels = buildServerDisplayLabels(slice);
 
-  const embeds = slice.map((server) => buildServerCardEmbed(server));
+  const embeds = slice.map((server, index) => buildServerCardEmbed(server, displayLabels[index]));
 
-  return { embeds, page: currentPage, totalPages, servers: slice };
+  return { embeds, page: currentPage, totalPages, servers: slice, displayLabels };
 }
 
-export function buildServerCardEmbed(server: Record<string, unknown>) {
+export function buildServerCardEmbed(server: Record<string, unknown>, displayLabel?: string) {
   const serverId = getServerId(server) ?? "unknown";
   const serverName = getServerName(server);
   const shortId = serverId ? serverId.slice(0, 8) : "unknown";
   const label = serverName === "(unknown server)" && serverId ? shortId : serverName;
   const color = getServerColor(serverId);
+  const displayColorName = displayLabel ?? color.name;
 
   const embed = new EmbedBuilder()
-    .setTitle(`Server ${color.name} - ${label} (${getPlayerCount(server)} players)`)
+    .setTitle(`Server ${displayColorName} - ${label} (${getPlayerCount(server)} players)`)
     .setColor(color.hex);
 
   const details: string[] = [];
@@ -99,6 +101,17 @@ export function buildServerCardEmbed(server: Record<string, unknown>) {
   }
 
   return embed;
+}
+
+function buildServerDisplayLabels(servers: Array<Record<string, unknown>>) {
+  const counts = new Map<string, number>();
+  return servers.map((server) => {
+    const serverId = getServerId(server) ?? "unknown";
+    const colorName = getServerColor(serverId).name;
+    const next = (counts.get(colorName) ?? 0) + 1;
+    counts.set(colorName, next);
+    return next === 1 ? colorName : `${colorName} ${next}`;
+  });
 }
 
 function buildPlayerLines(players: Array<Record<string, unknown>>, maxLength: number) {

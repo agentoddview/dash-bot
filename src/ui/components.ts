@@ -1,4 +1,4 @@
-import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
+﻿import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 import { env } from "../env.js";
 import { getServerColor } from "./colors.js";
 
@@ -50,14 +50,15 @@ export function buildServersButtons(page: number, totalPages: number, sort: Serv
   return [row];
 }
 
-export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) {
+export function buildServerJoinButtons(servers: Array<Record<string, unknown>>, displayLabels?: string[]) {
   const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
 
-  servers.forEach((server) => {
+  servers.forEach((server, index) => {
     const placeId = pickString(server, ["placeId", "placeID", "place_id"]);
     const jobId = pickString(server, ["jobId", "gameInstanceId", "instanceId"]);
     const serverId = pickString(server, ["id", "serverId"]) ?? "unknown";
     const color = getServerColor(serverId);
+    const displayLabel = displayLabels?.[index] ?? color.name;
 
     const rowButtons: ButtonBuilder[] = [];
 
@@ -65,7 +66,7 @@ export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) 
       const base = env.NETDASH_API_BASE.replace(/\/$/, "");
       rowButtons.push(
         new ButtonBuilder()
-          .setLabel(`Join ${color.name}`)
+          .setLabel(`Join ${displayLabel}`)
           .setStyle(ButtonStyle.Link)
           .setURL(`${base}/join?placeId=${encodeURIComponent(placeId)}&jobId=${encodeURIComponent(jobId)}`)
       );
