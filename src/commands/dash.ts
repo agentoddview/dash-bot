@@ -3,6 +3,8 @@
   ButtonInteraction,
   ChatInputCommandInteraction,
   EmbedBuilder,
+  InteractionEditReplyOptions,
+  InteractionReplyOptions,
   SlashCommandBuilder
 } from "discord.js";
 import { botPlayerDetail, botPlayerSearch, BotPlayerSearchItem, getServerRawById, getServersRaw } from "../api.js";
@@ -396,7 +398,7 @@ function toUnixSeconds(value: string | number) {
   if (Number.isFinite(asNumber)) {
     return asNumber > 1e12 ? Math.floor(asNumber / 1000) : Math.floor(asNumber);
   }
-  const parsed = Date.parse(value);
+  const parsed = Date.parse(String(value));
   if (Number.isNaN(parsed)) {
     return null;
   }
@@ -412,10 +414,10 @@ function truncateLabel(value: string, maxLength: number) {
 
 async function replyOrEdit(
   interaction: ChatInputCommandInteraction,
-  payload: { embeds?: EmbedBuilder[]; components?: unknown }
+  payload: InteractionReplyOptions
 ) {
   if (interaction.deferred || interaction.replied) {
-    await interaction.editReply(payload);
+    await interaction.editReply(payload as InteractionEditReplyOptions);
     return;
   }
   await interaction.reply(payload);
