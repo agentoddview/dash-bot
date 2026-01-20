@@ -62,6 +62,14 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
       await interaction.reply({
         embeds: [buildNoticeEmbed("NetDashBot", "Something went wrong. Try again soon.")]
       });
+    } else if (interaction.isRepliable() && interaction.deferred) {
+      await interaction.editReply({
+        embeds: [buildNoticeEmbed("NetDashBot", "Something went wrong. Try again soon.")]
+      });
+    } else if (interaction.isRepliable()) {
+      await interaction.followUp({
+        embeds: [buildNoticeEmbed("NetDashBot", "Something went wrong. Try again soon.")]
+      });
     }
   }
 });

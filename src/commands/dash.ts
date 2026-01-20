@@ -87,6 +87,7 @@ export async function handleServersCommand(interaction: ChatInputCommandInteract
   if (!allowed) {
     return;
   }
+  await interaction.deferReply();
   const page = interaction.options.getInteger("page") ?? 1;
   const sort = (interaction.options.getString("sort") ?? "players") as ServersPageParams["sort"];
   await handleServers(interaction, page, sort);
@@ -97,6 +98,7 @@ export async function handleServerCommand(interaction: ChatInputCommandInteracti
   if (!allowed) {
     return;
   }
+  await interaction.deferReply();
   const serverId = interaction.options.getString("server")?.trim();
   if (!serverId) {
     await handleServers(interaction, 1, "players");
@@ -214,17 +216,17 @@ async function handleServers(
     const data = await fetchServersForList();
     const result = buildServersEmbed(data, page, sort);
     if (result.embeds.length === 0) {
-      await interaction.reply({
+      await replyOrEdit(interaction, {
         embeds: [buildNoticeEmbed("NetDash Servers", "No servers online.")]
       });
       return;
     }
     const joinButtons = buildServerJoinButtons(result.servers, result.displayLabels);
     const paging = buildServersButtons(result.page, result.totalPages, sort);
-    await interaction.reply({ embeds: result.embeds, components: [...joinButtons, ...paging] });
+    await replyOrEdit(interaction, { embeds: result.embeds, components: [...joinButtons, ...paging] });
   } catch (err) {
     console.error("servers fetch failed", err);
-    await interaction.reply({
+    await replyOrEdit(interaction, {
       embeds: [buildNoticeEmbed("NetDash Servers", "Could not load servers right now. Try again soon.")]
     });
   }
@@ -234,17 +236,17 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
   try {
     const data = await getServerRawById(serverId);
     if (!data) {
-      await interaction.reply({
+      await replyOrEdit(interaction, {
         embeds: [buildNoticeEmbed("NetDash Server", "Server not found.")]
       });
       return;
     }
     const embed = buildServerCardEmbed(data);
     const joinButtons = buildServerJoinButtons([data]);
-    await interaction.reply({ embeds: [embed], components: joinButtons });
+    await replyOrEdit(interaction, { embeds: [embed], components: joinButtons });
   } catch (err) {
     console.error("server fetch failed", err);
-    await interaction.reply({
+    await replyOrEdit(interaction, {
       embeds: [buildNoticeEmbed("NetDash Server", "Could not load that server right now. Try again soon.")]
     });
   }
@@ -256,7 +258,7 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
   try {
     const detail = await botPlayerDetail(userId);
     if (!detail) {
-      await interaction.reply({
+      await replyOrEdit(interaction, {
         embeds: [buildNoticeEmbed("NetDash Player", "Player not found.")]
       });
       return;
@@ -290,10 +292,10 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
       inline: false
     });
 
-    await interaction.reply({ embeds: [embed] });
+    await replyOrEdit(interaction, { embeds: [embed] });
   } catch (err) {
     console.error("players fetch failed", err);
-    await interaction.reply({
+    await replyOrEdit(interaction, {
       embeds: [buildNoticeEmbed("NetDash Player", "Could not load players right now. Try again soon.")]
     });
   }
@@ -406,6 +408,17 @@ function truncateLabel(value: string, maxLength: number) {
     return value;
   }
   return value.slice(0, maxLength);
+}
+
+async function replyOrEdit(
+  interaction: ChatInputCommandInteraction,
+  payload: { embeds?: EmbedBuilder[]; components?: unknown }
+) {
+  if (interaction.deferred || interaction.replied) {
+    await interaction.editReply(payload);
+    return;
+  }
+  await interaction.reply(payload);
 }
 
 let serversShapeLogged = false;
