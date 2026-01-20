@@ -60,18 +60,21 @@ export function buildServerLinkButton(serverId: string) {
 }
 
 export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) {
-  const buttons = servers.flatMap((server) => {
+  const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
+
+  servers.forEach((server, index) => {
     const placeId = pickString(server, ["placeId", "placeID", "place_id"]);
     const jobId = pickString(server, ["jobId", "gameInstanceId", "instanceId"]);
     const serverId = pickString(server, ["id", "serverId"]) ?? "unknown";
-    const shortId = serverId.slice(0, 8);
 
+    const labelKey = jobId ? `#${jobId.slice(-6).toUpperCase()}` : `S${index + 1}`;
     const rowButtons: ButtonBuilder[] = [];
+
     if (placeId && jobId) {
       const base = env.NETDASH_API_BASE.replace(/\/$/, "");
       rowButtons.push(
         new ButtonBuilder()
-          .setLabel(`Join ${shortId}`)
+          .setLabel(`Join ${labelKey}`)
           .setStyle(ButtonStyle.Link)
           .setURL(`${base}/join?placeId=${encodeURIComponent(placeId)}&jobId=${encodeURIComponent(jobId)}`)
       );
@@ -80,24 +83,24 @@ export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) 
         .filter(Boolean)
         .join(", ");
       if (missing.length > 0) {
-        console.log(`join button skipped for ${serverId}: missing ${missing}`);
+        console.log(`join button skipped: ${serverId} missing ${missing}`);
       }
     }
+
     if (placeId) {
       rowButtons.push(
         new ButtonBuilder()
-          .setLabel(`Open ${shortId}`)
+          .setLabel(`Open ${labelKey}`)
           .setStyle(ButtonStyle.Link)
           .setURL(`https://www.roblox.com/games/${encodeURIComponent(placeId)}/`)
       );
     }
-    return rowButtons;
+
+    if (rowButtons.length > 0) {
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(rowButtons));
+    }
   });
 
-  const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
-  for (let i = 0; i < buttons.length; i += 5) {
-    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(buttons.slice(i, i + 5)));
-  }
   return rows;
 }
 
