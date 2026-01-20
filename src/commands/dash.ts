@@ -9,8 +9,7 @@ import {
   getServerRawById,
   getServersRaw,
   getSummary,
-  PlayerInfo,
-  searchPlayers
+  PlayerInfo
 } from "../api.js";
 import { checkPermissions } from "../permissions.js";
 import {
@@ -27,6 +26,23 @@ import {
   decodeServersCustomId,
   ServersPageParams
 } from "../ui/components.js";
+
+type LivePlayer = {
+  username: string;
+  userId?: string;
+  serverName?: string;
+  serverId?: string;
+};
+
+type LivePlayersCache = {
+  at: number;
+  players: LivePlayer[];
+};
+
+const livePlayersCache: LivePlayersCache = {
+  at: 0,
+  players: []
+};
 
 export function dashCommandDefinition() {
   return new SlashCommandBuilder()
@@ -254,16 +270,19 @@ export async function handlePlayerAutocomplete(interaction: AutocompleteInteract
   }
 
   try {
-    const results = await searchPlayers(focused.value);
-    const choices = results
-      .filter((player) => player.username)
+    const players = await getLivePlayers();
+    const query = focused.value.toLowerCase();
+    const matches = players
+      .filter((player) => player.username.toLowerCase().startsWith(query))
       .slice(0, 25)
-      .map((player) => ({
-        name: player.username ?? "Unknown",
-        value: String(player.userId ?? player.username ?? "")
-      }))
-      .filter((choice) => choice.value.length > 0);
-    await interaction.respond(choices);
+      .map((player) => {
+        const serverLabel = player.serverName ? `${player.serverName}` : "server";
+        return {
+          name: `${player.username} (${serverLabel})`,
+          value: player.username
+        };
+      });
+    await interaction.respond(matches);
   } catch (err) {
     console.error("player autocomplete failed", err);
     await interaction.respond([]);
@@ -333,21 +352,23 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
   const isNumeric = /^[0-9]+$/.test(query);
 
   try {
-    const players = await getPlayers();
-    const matches = findPlayers(players, query, isNumeric);
-    if (!matches.ok) {
-      await interaction.reply({
-        embeds: [buildNoticeEmbed("NetDash Player", matches.message)]
-      });
-      return;
-    }
-    if (matches.players.length === 0) {
+    const livePlayers = await getLivePlayers();
+    const matches = findPlayers(livePlayers, query, isNumeric);
+    if (matches.players.length === 0 && matches.suggestions.length === 0) {
+      logPlayerMiss(query, livePlayers);
       await interaction.reply({
         embeds: [buildNoticeEmbed("NetDash Player", "No matching players found.")]
       });
       return;
     }
-    const embed = buildWhoEmbed(matches.players, query);
+    if (matches.suggestions.length > 0) {
+      const suggestions = matches.suggestions.join(", ");
+      await interaction.reply({
+        embeds: [buildNoticeEmbed("NetDash Player", `No exact match. Suggestions: ${suggestions}`)]
+      });
+      return;
+    }
+    const embed = buildWhoEmbed(matches.players as PlayerInfo[], query);
     await interaction.reply({ embeds: [embed] });
   } catch (err) {
     console.error("players fetch failed", err);
@@ -357,27 +378,88 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
   }
 }
 
-function findPlayers(players: PlayerInfo[], query: string, isNumeric: boolean) {
+function findPlayers(players: LivePlayer[], query: string, isNumeric: boolean) {
   if (isNumeric) {
-    const userId = Number(query);
-    const matches = players.filter((player) => Number(player.userId) === userId);
-    return { ok: true as const, players: matches };
+    const userId = query.trim();
+    const matches = players.filter((player) => player.userId === userId);
+    return { ok: true as const, players: matches, suggestions: [] as string[] };
   }
 
-  if (players.length > 2000) {
+  const normalized = query.toLowerCase();
+  const exact = players.filter((player) => player.username.toLowerCase() === normalized);
+  if (exact.length > 0) {
+    return { ok: true as const, players: exact, suggestions: [] as string[] };
+  }
+
+  const startsWith = players.filter((player) => player.username.toLowerCase().startsWith(normalized));
+  if (startsWith.length > 0) {
     return {
-      ok: false as const,
-      message: "Too many players to search by name right now. Use Roblox userId."
+      ok: true as const,
+      players: [],
+      suggestions: startsWith.slice(0, 10).map((player) => player.username)
     };
   }
 
-  const q = query.toLowerCase();
-  const matches = players.filter((player) => {
-    const username = player.username?.toLowerCase() ?? "";
-    const displayName = player.displayName?.toLowerCase() ?? "";
-    return username.includes(q) || displayName.includes(q);
-  });
-  return { ok: true as const, players: matches };
+  return { ok: true as const, players: [], suggestions: [] as string[] };
+}
+
+async function getLivePlayers() {
+  const now = Date.now();
+  if (now - livePlayersCache.at < 3000) {
+    return livePlayersCache.players;
+  }
+
+  const rawServers = await getServersRaw();
+  const servers = normalizeServersPayload(rawServers);
+  const playersFromServers = extractPlayersFromServers(servers);
+
+  if (playersFromServers.length > 0) {
+    livePlayersCache.at = now;
+    livePlayersCache.players = playersFromServers;
+    return playersFromServers;
+  }
+
+  const fallbackPlayers = await getPlayers();
+  const normalized = fallbackPlayers.map((player) => normalizePlayer(player));
+  livePlayersCache.at = now;
+  livePlayersCache.players = normalized;
+  return normalized;
+}
+
+function extractPlayersFromServers(servers: Array<Record<string, unknown>>) {
+  const players: LivePlayer[] = [];
+  for (const server of servers) {
+    const serverName = pickString(server, ["name", "serverName"]);
+    const serverId = pickString(server, ["id", "serverId"]);
+    const list = Array.isArray(server.players) ? server.players : [];
+    for (const item of list) {
+      if (!isRecord(item)) {
+        continue;
+      }
+      const normalized = normalizePlayer(item);
+      players.push({
+        ...normalized,
+        serverName: serverName ?? normalized.serverName,
+        serverId: serverId ?? normalized.serverId
+      });
+    }
+  }
+  return players.filter((player) => player.username.length > 0);
+}
+
+function normalizePlayer(player: Record<string, unknown> | PlayerInfo): LivePlayer {
+  const username =
+    pickString(player as Record<string, unknown>, ["username", "name", "displayName"]) ??
+    "";
+  const userId = pickString(player as Record<string, unknown>, ["userId", "robloxUserId"]);
+  const serverName = pickString(player as Record<string, unknown>, ["serverName"]);
+  const serverId = pickString(player as Record<string, unknown>, ["serverId"]);
+  return { username, userId, serverName, serverId };
+}
+
+function logPlayerMiss(query: string, players: LivePlayer[]) {
+  const sample = players.slice(0, 3).map((player) => player.username);
+  console.log(`player lookup miss: query="${query}" livePlayers=${players.length} sample=${JSON.stringify(sample)}`);
 }
 
 let serversShapeLogged = false;
