@@ -74,7 +74,7 @@ export function buildServerCardEmbed(server: Record<string, unknown>) {
   const color = getServerColor(serverId);
 
   const embed = new EmbedBuilder()
-    .setTitle(`Server ${color.name} — ${label} (${getPlayerCount(server)} players)`)
+    .setTitle(`Server ${color.name} - ${label} (${getPlayerCount(server)} players)`)
     .setColor(color.hex);
 
   const details: string[] = [];
@@ -91,13 +91,49 @@ export function buildServerCardEmbed(server: Record<string, unknown>) {
 
   const players = getPlayersList(server).slice(0, 10);
   if (players.length > 0) {
-    const lines = players.map((player) => formatPlayerLine(player));
+    const lines = buildPlayerLines(players, 1024);
     embed.addFields({ name: "Top Players", value: lines.join("\n"), inline: false });
   } else {
     embed.addFields({ name: "Top Players", value: "No players listed.", inline: false });
   }
 
   return embed;
+}
+
+function buildPlayerLines(players: Array<Record<string, unknown>>, maxLength: number) {
+  const lines: string[] = [];
+  let total = 0;
+  for (const player of players) {
+    const line = formatPlayerLine(player);
+    const nextLength = total + line.length + (lines.length > 0 ? 1 : 0);
+    if (nextLength > maxLength) {
+      lines.push("(more...)");
+      break;
+    }
+    lines.push(line);
+    total = nextLength;
+  }
+  return lines;
+}
+
+function formatPlayerLine(player: Record<string, unknown>) {
+  const name = sanitizeValue(pickString(player, ["username", "displayName"]) ?? "Unknown");
+  const role = sanitizeValue(pickString(player, ["role", "team", "roleName"]) ?? "-");
+  const vehicle = sanitizeValue(pickString(player, ["vehicle", "bus", "train"]) ?? "-");
+  const speed = sanitizeValue(formatNumber(pickNumber(player, ["speed", "mph"])) ?? "-");
+  const miles = sanitizeValue(formatNumber(pickNumber(player, ["miles", "distance"])) ?? "-");
+  const cash = sanitizeValue(formatNumber(pickNumber(player, ["cash", "money"]), "$") ?? "-");
+
+  const parts = [
+    name,
+    role,
+    `vehicle ${vehicle}`,
+    `${speed} mph`,
+    `${miles} mi`,
+    cash
+  ];
+
+  return parts.join(" | ");
 }
 
 function getServerName(server: Record<string, unknown>) {
@@ -137,56 +173,6 @@ function getPlayersList(server: Record<string, unknown>) {
     return candidates.filter((item): item is Record<string, unknown> => isRecord(item));
   }
   return [];
-}
-
-function formatPlayerLine(player: Record<string, unknown>) {
-  const name = pickString(player, ["username", "displayName"]) ?? "Unknown";
-  const role = pickString(player, ["role", "team", "roleName"]);
-  const emoji = getRoleEmoji(role);
-  const parts = [`**${name}**`, `${emoji}${role ? ` ${role}` : ""}`];
-
-  const vehicle = pickString(player, ["vehicle", "bus", "train"]);
-  if (vehicle) {
-    parts.push(`?? ${vehicle}`);
-  }
-  const speed = pickNumber(player, ["speed", "mph"]);
-  if (speed !== undefined) {
-    parts.push(`?? ${speed} mph`);
-  }
-  const route = pickString(player, ["routeCode", "route", "routeId"]);
-  if (route) {
-    parts.push(`??? ${route}`);
-  }
-  const miles = pickNumber(player, ["miles", "distance"]);
-  if (miles !== undefined) {
-    parts.push(`??? ${miles} mi`);
-  }
-  const cash = pickNumber(player, ["cash", "money"]);
-  if (cash !== undefined) {
-    parts.push(`?? ${cash}`);
-  }
-
-  return parts.join(" • ");
-}
-
-function getRoleEmoji(role: string | undefined) {
-  if (!role) {
-    return "??";
-  }
-  const normalized = role.toLowerCase();
-  if (normalized.includes("operator") || normalized.includes("driver")) {
-    return "??";
-  }
-  if (normalized.includes("staff") || normalized.includes("admin") || normalized.includes("mod")) {
-    return "???";
-  }
-  if (normalized.includes("police") || normalized.includes("law")) {
-    return "??";
-  }
-  if (normalized.includes("passenger") || normalized.includes("rider")) {
-    return "??";
-  }
-  return "??";
 }
 
 function toUnixSeconds(value: string) {
@@ -242,6 +228,24 @@ function pickArray(source: Record<string, unknown>, keys: string[]) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function sanitizeValue(value: string) {
+  return value
+    .replace(/\uFFFD/g, "")
+    .replace(/[\u0000-\u001F\u007F]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function formatNumber(value: number | undefined, prefix = "") {
+  if (value === undefined) {
+    return undefined;
+  }
+  if (!Number.isFinite(value)) {
+    return undefined;
+  }
+  return `${prefix}${value}`;
 }
 
 export function buildWhoEmbed(players: PlayerInfo[], query: string) {
