@@ -1,5 +1,6 @@
 import { EmbedBuilder } from "discord.js";
 import { PlayerInfo, Summary } from "../api.js";
+import { env } from "../env.js";
 import { getServerColor } from "./colors.js";
 
 function formatRoleBreakdown(breakdown?: Record<string, number>) {
@@ -117,11 +118,15 @@ function buildPlayerLines(players: Array<Record<string, unknown>>, maxLength: nu
 }
 
 function formatPlayerLine(player: Record<string, unknown>) {
-  const name = sanitizeValue(pickString(player, ["username", "displayName"]) ?? "Unknown");
+  const rawName = sanitizeValue(pickString(player, ["username", "displayName"]) ?? "Unknown");
+  const userId = getPlayerUserId(player);
+  const name = userId
+    ? `[**${rawName}**](${getPlayerUrl(userId)})`
+    : `**${rawName}**`;
   const role = sanitizeValue(pickString(player, ["role", "team", "roleName"]) ?? "-");
   const vehicle = sanitizeValue(pickString(player, ["vehicle", "bus", "train"]) ?? "-");
   const speed = sanitizeValue(formatNumber(pickNumber(player, ["speed", "mph"])) ?? "-");
-  const miles = sanitizeValue(formatNumber(pickNumber(player, ["miles", "distance"])) ?? "-");
+  const miles = formatMiles(pickNumber(player, ["miles", "distance"]));
   const cash = sanitizeValue(formatNumber(pickNumber(player, ["cash", "money"]), "$") ?? "-");
 
   const parts = [
@@ -134,6 +139,23 @@ function formatPlayerLine(player: Record<string, unknown>) {
   ];
 
   return parts.join(" | ");
+}
+
+function getPlayerUrl(userId: string) {
+  const base = env.FRONTEND_BASE_URL.replace(/\/$/, "");
+  return `${base}/players/${encodeURIComponent(userId)}`;
+}
+
+function getPlayerUserId(player: Record<string, unknown>) {
+  const raw = pickString(player, ["userId", "robloxUserId"]);
+  if (!raw) {
+    return undefined;
+  }
+  const numeric = Number(raw);
+  if (Number.isFinite(numeric)) {
+    return String(numeric);
+  }
+  return undefined;
 }
 
 function getServerName(server: Record<string, unknown>) {
@@ -246,6 +268,11 @@ function formatNumber(value: number | undefined, prefix = "") {
     return undefined;
   }
   return `${prefix}${value}`;
+}
+
+function formatMiles(value: number | undefined) {
+  const safe = Number.isFinite(value) ? (value as number) : 0;
+  return safe.toFixed(1);
 }
 
 export function buildWhoEmbed(players: PlayerInfo[], query: string) {
