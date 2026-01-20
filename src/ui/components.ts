@@ -68,12 +68,20 @@ export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) 
 
     const rowButtons: ButtonBuilder[] = [];
     if (placeId && jobId) {
+      const base = env.NETDASH_API_BASE.replace(/\/$/, "");
       rowButtons.push(
         new ButtonBuilder()
           .setLabel(`Join ${shortId}`)
           .setStyle(ButtonStyle.Link)
-          .setURL(`roblox://placeId=${encodeURIComponent(placeId)}&gameInstanceId=${encodeURIComponent(jobId)}`)
+          .setURL(`${base}/join?placeId=${encodeURIComponent(placeId)}&jobId=${encodeURIComponent(jobId)}`)
       );
+    } else {
+      const missing = [!placeId ? "placeId" : null, !jobId ? "jobId" : null]
+        .filter(Boolean)
+        .join(", ");
+      if (missing.length > 0) {
+        console.log(`join button skipped for ${serverId}: missing ${missing}`);
+      }
     }
     if (placeId) {
       rowButtons.push(
