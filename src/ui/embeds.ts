@@ -1,5 +1,6 @@
 import { EmbedBuilder } from "discord.js";
 import { PlayerInfo, Summary } from "../api.js";
+import { getServerColor } from "./colors.js";
 
 function formatRoleBreakdown(breakdown?: Record<string, number>) {
   if (!breakdown) {
@@ -66,18 +67,20 @@ export function buildServersEmbed(servers: Array<Record<string, unknown>>, page:
 }
 
 export function buildServerCardEmbed(server: Record<string, unknown>) {
-  const serverId = getServerId(server);
+  const serverId = getServerId(server) ?? "unknown";
   const serverName = getServerName(server);
   const shortId = serverId ? serverId.slice(0, 8) : "unknown";
   const label = serverName === "(unknown server)" && serverId ? shortId : serverName;
+  const color = getServerColor(serverId);
 
-  const embed = new EmbedBuilder().setTitle(label);
+  const embed = new EmbedBuilder()
+    .setTitle(`Server ${color.name} — ${label} (${getPlayerCount(server)} players)`)
+    .setColor(color.hex);
 
   const details: string[] = [];
   if (serverId) {
     details.push(`ID: \`${serverId}\``);
   }
-  details.push(`Players: ${getPlayerCount(server)}`);
   const updated = getLastSeenOrUpdated(server);
   if (updated) {
     details.push(`Updated: ${updated}`);

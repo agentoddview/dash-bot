@@ -1,5 +1,6 @@
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 import { env } from "../env.js";
+import { getServerColor } from "./colors.js";
 
 export type ServersPageParams = {
   page: number;
@@ -49,32 +50,22 @@ export function buildServersButtons(page: number, totalPages: number, sort: Serv
   return [row];
 }
 
-export function buildServerLinkButton(serverId: string) {
-  const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-    new ButtonBuilder()
-      .setLabel("Open in Dashboard")
-      .setStyle(ButtonStyle.Link)
-      .setURL(`${env.FRONTEND_BASE_URL}/servers/${encodeURIComponent(serverId)}`)
-  );
-  return [row];
-}
-
 export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) {
   const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
 
-  servers.forEach((server, index) => {
+  servers.forEach((server) => {
     const placeId = pickString(server, ["placeId", "placeID", "place_id"]);
     const jobId = pickString(server, ["jobId", "gameInstanceId", "instanceId"]);
     const serverId = pickString(server, ["id", "serverId"]) ?? "unknown";
+    const color = getServerColor(serverId);
 
-    const labelKey = jobId ? `#${jobId.slice(-6).toUpperCase()}` : `S${index + 1}`;
     const rowButtons: ButtonBuilder[] = [];
 
     if (placeId && jobId) {
       const base = env.NETDASH_API_BASE.replace(/\/$/, "");
       rowButtons.push(
         new ButtonBuilder()
-          .setLabel(`Join ${labelKey}`)
+          .setLabel(`Join ${color.name}`)
           .setStyle(ButtonStyle.Link)
           .setURL(`${base}/join?placeId=${encodeURIComponent(placeId)}&jobId=${encodeURIComponent(jobId)}`)
       );
@@ -85,15 +76,6 @@ export function buildServerJoinButtons(servers: Array<Record<string, unknown>>) 
       if (missing.length > 0) {
         console.log(`join button skipped: ${serverId} missing ${missing}`);
       }
-    }
-
-    if (placeId) {
-      rowButtons.push(
-        new ButtonBuilder()
-          .setLabel(`Open ${labelKey}`)
-          .setStyle(ButtonStyle.Link)
-          .setURL(`https://www.roblox.com/games/${encodeURIComponent(placeId)}/`)
-      );
     }
 
     if (rowButtons.length > 0) {

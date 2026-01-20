@@ -235,7 +235,7 @@ export async function handleServerAutocomplete(interaction: AutocompleteInteract
       const shortId = serverId.slice(0, 8);
       const count = pickNumber(server, ["playerCount", "count", "players"]) ?? getPlayersLength(server.players);
       return {
-        name: `${shortId} â€” ${count} players`,
+        name: `${shortId} — ${count} players`,
         value: serverId
       };
     });
