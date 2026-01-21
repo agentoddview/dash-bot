@@ -103,6 +103,25 @@ export function buildServerCardEmbed(server: Record<string, unknown>, displayLab
   return embed;
 }
 
+export function buildServerDisplayLabelMap(servers: Array<Record<string, unknown>>, sort: "players" | "name") {
+  const sorted = [...servers].sort((a, b) => {
+    if (sort === "name") {
+      return getServerName(a).localeCompare(getServerName(b));
+    }
+    return getPlayerCount(b) - getPlayerCount(a);
+  });
+  const counts = new Map<string, number>();
+  const labels = new Map<string, string>();
+  for (const server of sorted) {
+    const serverId = getServerId(server) ?? "unknown";
+    const colorName = getServerColor(serverId).name;
+    const next = (counts.get(colorName) ?? 0) + 1;
+    counts.set(colorName, next);
+    labels.set(serverId, next === 1 ? colorName : `${colorName} ${next}`);
+  }
+  return labels;
+}
+
 function buildServerDisplayLabels(servers: Array<Record<string, unknown>>) {
   const counts = new Map<string, number>();
   return servers.map((server) => {

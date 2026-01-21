@@ -30,6 +30,7 @@ import {
   buildHealthEmbed,
   buildNoticeEmbed,
   buildServerCardEmbed,
+  buildServerDisplayLabelMap,
   buildServersEmbed
 } from "../ui/embeds.js";
 import {
@@ -344,7 +345,11 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
       });
       return;
     }
-    const embed = buildServerCardEmbed(data);
+    const servers = await fetchServersForList();
+    const labelMap = buildServerDisplayLabelMap(servers, "players");
+    const actualId = pickString(data, ["id", "serverId"]) ?? serverId;
+    const displayLabel = labelMap.get(actualId);
+    const embed = buildServerCardEmbed(data, displayLabel);
     const joinButtons = buildServerJoinButtons([data]);
     await replyOrEdit(interaction, { embeds: [embed], components: joinButtons });
   } catch (err) {
