@@ -673,12 +673,12 @@ function buildWhoisComponents(
 
   const toggleRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder()
-      .setCustomId(encodeWhoisCustomId("cash", userId, 1))
+      .setCustomId(encodeWhoisCustomId("cash", userId, cashPage))
       .setLabel("Cash ▶")
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(section === "cash"),
     new ButtonBuilder()
-      .setCustomId(encodeWhoisCustomId("ownership", userId, 1))
+      .setCustomId(encodeWhoisCustomId("ownership", userId, ownershipPage))
       .setLabel("Ownership ▶")
       .setStyle(ButtonStyle.Secondary)
       .setDisabled(section === "ownership")
@@ -688,34 +688,52 @@ function buildWhoisComponents(
   if (section === "cash") {
     const totalPages = Math.max(1, Math.ceil(cashRows / CASH_PAGE_SIZE));
     if (totalPages > 1) {
-      const prev = new ButtonBuilder()
-        .setCustomId(encodeWhoisCustomId("cash", userId, Math.max(1, cashPage - 1)))
-        .setLabel("Prev")
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(cashPage <= 1);
-      const next = new ButtonBuilder()
-        .setCustomId(encodeWhoisCustomId("cash", userId, Math.min(totalPages, cashPage + 1)))
-        .setLabel("Next")
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(cashPage >= totalPages);
-      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(prev, next));
+      const row = new ActionRowBuilder<ButtonBuilder>();
+      if (cashPage > 1) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(encodeWhoisCustomId("cash", userId, cashPage - 1))
+            .setLabel("Prev")
+            .setStyle(ButtonStyle.Secondary)
+        );
+      }
+      if (cashPage < totalPages) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(encodeWhoisCustomId("cash", userId, cashPage + 1))
+            .setLabel("Next")
+            .setStyle(ButtonStyle.Secondary)
+        );
+      }
+      if (row.components.length > 0) {
+        rows.push(row);
+      }
     }
   }
 
   if (section === "ownership") {
     const totalPages = Math.max(1, Math.ceil(ownershipGroupsCount / OWNERSHIP_GROUPS_PER_PAGE));
     if (totalPages > 1) {
-      const prev = new ButtonBuilder()
-        .setCustomId(encodeWhoisCustomId("ownership", userId, Math.max(1, ownershipPage - 1)))
-        .setLabel("Prev")
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(ownershipPage <= 1);
-      const next = new ButtonBuilder()
-        .setCustomId(encodeWhoisCustomId("ownership", userId, Math.min(totalPages, ownershipPage + 1)))
-        .setLabel("Next")
-        .setStyle(ButtonStyle.Secondary)
-        .setDisabled(ownershipPage >= totalPages);
-      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(prev, next));
+      const row = new ActionRowBuilder<ButtonBuilder>();
+      if (ownershipPage > 1) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(encodeWhoisCustomId("ownership", userId, ownershipPage - 1))
+            .setLabel("Prev")
+            .setStyle(ButtonStyle.Secondary)
+        );
+      }
+      if (ownershipPage < totalPages) {
+        row.addComponents(
+          new ButtonBuilder()
+            .setCustomId(encodeWhoisCustomId("ownership", userId, ownershipPage + 1))
+            .setLabel("Next")
+            .setStyle(ButtonStyle.Secondary)
+        );
+      }
+      if (row.components.length > 0) {
+        rows.push(row);
+      }
     }
   }
 
