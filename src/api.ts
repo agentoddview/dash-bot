@@ -121,15 +121,22 @@ const catalogCache = {
 
 const mapCache = new Map<string, { at: number; data: Uint8Array }>();
 
+const MAP_CACHE_TTL_MS = 8000;
+const MAP_TZ = "America/Los_Angeles";
+
 const baseHeaders = {
   Authorization: `Bearer ${env.NETDASH_BEARER_TOKEN}`
 };
 
-async function fetchWithRetries(url: string, retries = 2): Promise<Awaited<ReturnType<typeof fetch>>> {
+async function fetchWithRetries(
+  url: string,
+  retries = 2,
+  headers: Record<string, string> = baseHeaders
+): Promise<Awaited<ReturnType<typeof fetch>>> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
-      const res = await fetch(url, { headers: baseHeaders });
+      const res = await fetch(url, { headers });
       if (res.status === 429 || res.status >= 500) {
         if (attempt < retries) {
           await new Promise((resolve) => setTimeout(resolve, 200 * (attempt + 1)));
@@ -333,14 +340,21 @@ export async function getEntitlementsCatalog(): Promise<EntitlementCatalogItem[]
   return catalog;
 }
 
-export async function fetchServerMapPng(serverId: string): Promise<Uint8Array | null> {
+export async function fetchServerMapPng(
+  serverId: string,
+  serverLabel: string,
+  options?: { force?: boolean }
+): Promise<Uint8Array | null> {
   const now = Date.now();
   const cached = mapCache.get(serverId);
-  if (cached && now - cached.at < 5000) {
+  if (!options?.force && cached && now - cached.at < MAP_CACHE_TTL_MS) {
     return cached.data;
   }
-  const url = `${env.NETDASH_API_BASE}/bot/servers/${encodeURIComponent(serverId)}/map.png?size=1200`;
-  const res = await fetchWithRetries(url);
+  const url = new URL("https://api.netransit.net/map/server.png");
+  url.searchParams.set("serverId", serverId);
+  url.searchParams.set("serverLabel", serverLabel);
+  url.searchParams.set("tz", MAP_TZ);
+  const res = await fetchWithRetries(url.toString(), 2, {});
   if (!res.ok) {
     return null;
   }

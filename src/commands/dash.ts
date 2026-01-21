@@ -79,6 +79,7 @@ type OwnershipGroup = {
 
 const whoisSearchCache = new Map<string, WhoisSearchCacheEntry>();
 const whoisDataCache = new Map<string, WhoisDataCacheEntry>();
+const mapErrorLogged = new Set<string>();
 
 const CASH_PAGE_SIZE = 15;
 const OVERVIEW_CASH_ROWS = 12;
@@ -360,7 +361,7 @@ async function handleServersPageUpdate(
       });
       return;
     }
-    const { embeds, files } = await buildServerEmbedsWithMaps(result.servers, result.displayLabels);
+    const { embeds, files } = await buildServerEmbedsWithMaps(result.servers, result.displayLabels, isRefresh);
     const components = buildServersComponents(result.servers, result.displayLabels, result.page, result.totalPages, sort);
     await interaction.update({ embeds, components, files });
   } catch (err) {
@@ -394,7 +395,7 @@ async function handleServerRefresh(interaction: ButtonInteraction, serverId: str
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
     const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
-    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId);
+    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId, { force: true });
     await interaction.update({ embeds: [mappedEmbed], components, files: file ? [file] : [] });
   } catch (err) {
     console.error("server refresh failed", err);
@@ -419,7 +420,8 @@ function buildServersComponents(
 
 async function buildServerEmbedsWithMaps(
   servers: Array<Record<string, unknown>>,
-  displayLabels: string[]
+  displayLabels: string[],
+  forceRefresh = false
 ): Promise<{ embeds: EmbedBuilder[]; files: AttachmentBuilder[] }> {
   const results = await Promise.all(
     servers.map(async (server, index) => {
@@ -428,7 +430,7 @@ async function buildServerEmbedsWithMaps(
       if (!serverId) {
         return { embed };
       }
-      return attachServerMapToEmbed(embed, serverId);
+      return attachServerMapToEmbed(embed, serverId, { force: forceRefresh, fileSuffix: String(index + 1) });
     })
   );
 
@@ -439,21 +441,25 @@ async function buildServerEmbedsWithMaps(
 
 async function attachServerMapToEmbed(
   embed: EmbedBuilder,
-  serverId: string
+  serverId: string,
+  options?: { force?: boolean; fileSuffix?: string }
 ): Promise<{ embed: EmbedBuilder; file?: AttachmentBuilder }> {
   try {
-    const data = await fetchServerMapPng(serverId);
+    const color = getServerColor(serverId).name;
+    const serverLabel = `Server ${color}`;
+    const data = await fetchServerMapPng(serverId, serverLabel, { force: options?.force });
     if (!data) {
-      console.warn(`server map unavailable: ${serverId}`);
+      logMapErrorOnce(serverId, `server map unavailable: ${serverId}`);
       return { embed };
     }
     const shortId = serverId.slice(0, 8) || "server";
-    const name = `server-map-${shortId}.png`;
+    const suffix = options?.fileSuffix ? `-${options.fileSuffix}` : "";
+    const name = `map-${shortId}${suffix}.png`;
     embed.setImage(`attachment://${name}`);
     const file = new AttachmentBuilder(Buffer.from(data), { name });
     return { embed, file };
   } catch (err) {
-    console.warn(`server map fetch failed: ${serverId}`);
+    logMapErrorOnce(serverId, `server map fetch failed: ${serverId}`, err);
     return { embed };
   }
 }
@@ -1326,6 +1332,24 @@ async function ensurePermissions(
 }
 
 async function ensureRefreshPermissions(interaction: ButtonInteraction) {
+  try {
+    const result = await checkPermissions(interaction.user.id, "refresh");
+    if (!result.allowed || result.level !== "super") {
+      await interaction.reply({
+        embeds: [buildNoticeEmbed("Refresh", "You don't have access to refresh.")],
+        ephemeral: true
+      });
+      return false;
+    }
+  } catch (err) {
+    console.error("permissions check failed", err);
+    await interaction.reply({
+      embeds: [buildNoticeEmbed("Refresh", "Permissions check failed. Try again in a minute.")],
+      ephemeral: true
+    });
+    return false;
+  }
+
   const now = Date.now();
   const last = refreshCooldowns.get(interaction.user.id);
   if (last && now - last < REFRESH_COOLDOWN_MS) {
@@ -1336,7 +1360,7 @@ async function ensureRefreshPermissions(interaction: ButtonInteraction) {
     return false;
   }
   refreshCooldowns.set(interaction.user.id, now);
-  return ensurePermissions(interaction, "refresh");
+  return true;
 }
 
 function permissionMessage(reason?: string) {
@@ -1350,4 +1374,16 @@ function permissionMessage(reason?: string) {
     default:
       return "You do not have access to this command.";
   }
+}
+
+function logMapErrorOnce(serverId: string, message: string, err?: unknown) {
+  if (mapErrorLogged.has(serverId)) {
+    return;
+  }
+  mapErrorLogged.add(serverId);
+  if (err) {
+    console.warn(message, err);
+    return;
+  }
+  console.warn(message);
 }
