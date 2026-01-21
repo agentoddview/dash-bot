@@ -21,6 +21,7 @@ import {
   getPlayerEntitlements,
   getServerRawById,
   getServersRaw,
+  MapFetchError,
   PlayerCashLogRow,
   PlayerDetail,
   PlayerEntitlementEntry,
@@ -447,19 +448,22 @@ async function attachServerMapToEmbed(
   try {
     const color = getServerColor(serverId).name;
     const serverLabel = `Server ${color}`;
-    const data = await fetchServerMapPng(serverId, serverLabel, { force: options?.force });
-    if (!data) {
-      logMapErrorOnce(serverId, `server map unavailable: ${serverId}`);
+    const result = await fetchServerMapPng(serverId, serverLabel, {
+      force: options?.force,
+      ts: Date.now()
+    });
+    if (!result.data) {
+      logMapErrorOnce(serverId, result.error ?? { message: "server map unavailable" });
       return { embed };
     }
     const shortId = serverId.slice(0, 8) || "server";
     const suffix = options?.fileSuffix ? `-${options.fileSuffix}` : "";
     const name = `map-${shortId}${suffix}.png`;
     embed.setImage(`attachment://${name}`);
-    const file = new AttachmentBuilder(Buffer.from(data), { name });
+    const file = new AttachmentBuilder(Buffer.from(result.data), { name });
     return { embed, file };
   } catch (err) {
-    logMapErrorOnce(serverId, `server map fetch failed: ${serverId}`, err);
+    logMapErrorOnce(serverId, { message: "server map fetch failed" }, err);
     return { embed };
   }
 }
@@ -1376,14 +1380,16 @@ function permissionMessage(reason?: string) {
   }
 }
 
-function logMapErrorOnce(serverId: string, message: string, err?: unknown) {
+function logMapErrorOnce(serverId: string, error: MapFetchError, err?: unknown) {
   if (mapErrorLogged.has(serverId)) {
     return;
   }
   mapErrorLogged.add(serverId);
   if (err) {
-    console.warn(message, err);
+    console.warn(`${error.message}: ${serverId}`, err);
     return;
   }
-  console.warn(message);
+  const statusText = error.status ? ` status=${error.status}` : "";
+  const snippet = error.bodySnippet ? ` body="${error.bodySnippet}"` : "";
+  console.warn(`${error.message}: ${serverId}${statusText}${snippet}`);
 }
