@@ -396,7 +396,7 @@ async function handleServerRefresh(interaction: ButtonInteraction, serverId: str
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
     const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
-    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId, { force: true });
+    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId, displayLabel, { force: true });
     await interaction.update({ embeds: [mappedEmbed], components, files: file ? [file] : [] });
   } catch (err) {
     console.error("server refresh failed", err);
@@ -431,7 +431,7 @@ async function buildServerEmbedsWithMaps(
       if (!serverId) {
         return { embed };
       }
-      return attachServerMapToEmbed(embed, serverId, { force: forceRefresh, fileSuffix: String(index + 1) });
+      return attachServerMapToEmbed(embed, serverId, displayLabels[index], { force: forceRefresh, fileSuffix: String(index + 1) });
     })
   );
 
@@ -443,17 +443,20 @@ async function buildServerEmbedsWithMaps(
 async function attachServerMapToEmbed(
   embed: EmbedBuilder,
   serverId: string,
+  displayLabel?: string,
   options?: { force?: boolean; fileSuffix?: string }
 ): Promise<{ embed: EmbedBuilder; file?: AttachmentBuilder }> {
   try {
     const color = getServerColor(serverId).name;
-    const serverLabel = `Server ${color}`;
+    const serverLabel = `Server ${displayLabel ?? color}`;
     const result = await fetchServerMapPng(serverId, serverLabel, {
       force: options?.force,
       ts: Date.now()
     });
     if (!result.data) {
-      logMapErrorOnce(serverId, result.error ?? { message: "server map unavailable" });
+      if (result.error) {
+        logMapErrorOnce(serverId, result.error);
+      }
       return { embed };
     }
     const shortId = serverId.slice(0, 8) || "server";
@@ -550,7 +553,7 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
     const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
-    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId);
+    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId, displayLabel);
     await replyOrEdit(interaction, { embeds: [mappedEmbed], components, files: file ? [file] : [] });
   } catch (err) {
     console.error("server fetch failed", err);

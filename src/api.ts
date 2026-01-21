@@ -356,30 +356,35 @@ export async function fetchServerMapPng(
   if (!options?.force && cached && now - cached.at < MAP_CACHE_TTL_MS) {
     return { data: cached.data };
   }
-  const url = new URL("https://api.netransit.net/map/server.png");
-  url.searchParams.set("label", label);
-  url.searchParams.set("ts", String(options?.ts ?? now));
-  url.searchParams.set("tz", MAP_TZ);
-  const res = await fetchWithRetries(url.toString(), 2, {});
-  if (!res.ok) {
-    let bodySnippet = "";
-    try {
-      const text = await res.text();
-      bodySnippet = text.slice(0, 200);
-    } catch {
-      bodySnippet = "";
-    }
-    return {
-      error: {
-        message: "server map request failed",
-        status: res.status,
-        bodySnippet
+  try {
+    const url = new URL(`${env.NETDASH_API_BASE.replace(/\/$/, "")}/map/server.png`);
+    url.searchParams.set("label", label);
+    url.searchParams.set("ts", String(options?.ts ?? now));
+    url.searchParams.set("tz", MAP_TZ);
+    const res = await fetchWithRetries(url.toString(), 2, baseHeaders);
+    if (!res.ok) {
+      let bodySnippet = "";
+      try {
+        const text = await res.text();
+        bodySnippet = text.slice(0, 200);
+      } catch {
+        bodySnippet = "";
       }
-    };
+      return {
+        error: {
+          message: "server map request failed",
+          status: res.status,
+          bodySnippet
+        }
+      };
+    }
+    const buffer = new Uint8Array(await res.arrayBuffer());
+    mapCache.set(serverId, { at: now, data: buffer });
+    return { data: buffer };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "request failed";
+    return { error: { message: "server map request failed", bodySnippet: message.slice(0, 200) } };
   }
-  const buffer = new Uint8Array(await res.arrayBuffer());
-  mapCache.set(serverId, { at: now, data: buffer });
-  return { data: buffer };
 }
 
 function extractPlayersList(data: unknown): Array<Record<string, unknown>> {
