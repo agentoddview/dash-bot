@@ -1,6 +1,7 @@
 ﻿import {
   ActionRowBuilder,
   AutocompleteInteraction,
+  AttachmentBuilder,
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
@@ -13,6 +14,7 @@
 import {
   botPlayerSearch,
   EntitlementCatalogItem,
+  fetchServerMapPng,
   getEntitlementsCatalog,
   getPlayerCashLog,
   getPlayerDetail,
@@ -82,6 +84,7 @@ const CASH_PAGE_SIZE = 15;
 const OVERVIEW_CASH_ROWS = 12;
 const WHOIS_CACHE_TTL_MS = 8000;
 const REFRESH_COOLDOWN_MS = 3000;
+const SERVERS_PAGE_SIZE = 2;
 
 const refreshCooldowns = new Map<string, number>();
 
@@ -323,15 +326,16 @@ async function handleServers(
 ) {
   try {
     const data = await fetchServersForList();
-    const result = buildServersEmbed(data, page, sort);
+    const result = buildServersEmbed(data, page, sort, SERVERS_PAGE_SIZE);
     if (result.embeds.length === 0) {
       await replyOrEdit(interaction, {
         embeds: [buildNoticeEmbed("NetDash Servers", "No servers online.")]
       });
       return;
     }
+    const { embeds, files } = await buildServerEmbedsWithMaps(result.servers, result.displayLabels);
     const components = buildServersComponents(result.servers, result.displayLabels, result.page, result.totalPages, sort);
-    await replyOrEdit(interaction, { embeds: result.embeds, components });
+    await replyOrEdit(interaction, { embeds, components, files });
   } catch (err) {
     console.error("servers fetch failed", err);
     await replyOrEdit(interaction, {
@@ -348,7 +352,7 @@ async function handleServersPageUpdate(
 ) {
   try {
     const data = await fetchServersForList();
-    const result = buildServersEmbed(data, page, sort);
+    const result = buildServersEmbed(data, page, sort, SERVERS_PAGE_SIZE);
     if (result.embeds.length === 0) {
       await interaction.update({
         embeds: [buildNoticeEmbed("NetDash Servers", "No servers online.")],
@@ -356,8 +360,9 @@ async function handleServersPageUpdate(
       });
       return;
     }
+    const { embeds, files } = await buildServerEmbedsWithMaps(result.servers, result.displayLabels);
     const components = buildServersComponents(result.servers, result.displayLabels, result.page, result.totalPages, sort);
-    await interaction.update({ embeds: result.embeds, components });
+    await interaction.update({ embeds, components, files });
   } catch (err) {
     console.error("servers fetch failed", err);
     if (isRefresh) {
@@ -389,7 +394,8 @@ async function handleServerRefresh(interaction: ButtonInteraction, serverId: str
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
     const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
-    await interaction.update({ embeds: [embed], components });
+    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId);
+    await interaction.update({ embeds: [mappedEmbed], components, files: file ? [file] : [] });
   } catch (err) {
     console.error("server refresh failed", err);
     await interaction.reply({
@@ -409,6 +415,47 @@ function buildServersComponents(
   const rows = buildServerJoinButtons(servers, displayLabels);
   const controls = buildServersControlButtons(page, totalPages, sort);
   return appendControlsToRows(rows, controls);
+}
+
+async function buildServerEmbedsWithMaps(
+  servers: Array<Record<string, unknown>>,
+  displayLabels: string[]
+): Promise<{ embeds: EmbedBuilder[]; files: AttachmentBuilder[] }> {
+  const results = await Promise.all(
+    servers.map(async (server, index) => {
+      const embed = buildServerCardEmbed(server, displayLabels[index]);
+      const serverId = pickString(server, ["id", "serverId"]);
+      if (!serverId) {
+        return { embed };
+      }
+      return attachServerMapToEmbed(embed, serverId);
+    })
+  );
+
+  const embeds = results.map((entry) => entry.embed);
+  const files = results.flatMap((entry) => (entry.file ? [entry.file] : []));
+  return { embeds, files };
+}
+
+async function attachServerMapToEmbed(
+  embed: EmbedBuilder,
+  serverId: string
+): Promise<{ embed: EmbedBuilder; file?: AttachmentBuilder }> {
+  try {
+    const data = await fetchServerMapPng(serverId);
+    if (!data) {
+      console.warn(`server map unavailable: ${serverId}`);
+      return { embed };
+    }
+    const shortId = serverId.slice(0, 8) || "server";
+    const name = `server-map-${shortId}.png`;
+    embed.setImage(`attachment://${name}`);
+    const file = new AttachmentBuilder(Buffer.from(data), { name });
+    return { embed, file };
+  } catch (err) {
+    console.warn(`server map fetch failed: ${serverId}`);
+    return { embed };
+  }
 }
 
 function buildServerComponents(
@@ -493,7 +540,8 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
     const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
-    await replyOrEdit(interaction, { embeds: [embed], components });
+    const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId);
+    await replyOrEdit(interaction, { embeds: [mappedEmbed], components, files: file ? [file] : [] });
   } catch (err) {
     console.error("server fetch failed", err);
     await replyOrEdit(interaction, {

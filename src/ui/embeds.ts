@@ -49,7 +49,12 @@ export function buildNoticeEmbed(title: string, message: string) {
     .setDescription(message);
 }
 
-export function buildServersEmbed(servers: Array<Record<string, unknown>>, page: number, sort: "players" | "name") {
+export function buildServersEmbed(
+  servers: Array<Record<string, unknown>>,
+  page: number,
+  sort: "players" | "name",
+  pageSize = 5
+) {
   const sorted = [...servers].sort((a, b) => {
     if (sort === "name") {
       return getServerName(a).localeCompare(getServerName(b));
@@ -57,10 +62,10 @@ export function buildServersEmbed(servers: Array<Record<string, unknown>>, page:
     return getPlayerCount(b) - getPlayerCount(a);
   });
 
-  const totalPages = Math.max(1, Math.ceil(sorted.length / 5));
+  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
   const currentPage = Math.min(Math.max(1, page), totalPages);
-  const start = (currentPage - 1) * 5;
-  const slice = sorted.slice(start, start + 5);
+  const start = (currentPage - 1) * pageSize;
+  const slice = sorted.slice(start, start + pageSize);
   const displayLabels = buildServerDisplayLabels(slice);
 
   const embeds = slice.map((server, index) => buildServerCardEmbed(server, displayLabels[index]));

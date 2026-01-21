@@ -119,6 +119,8 @@ const catalogCache = {
   value: null as EntitlementCatalogItem[] | null
 };
 
+const mapCache = new Map<string, { at: number; data: Uint8Array }>();
+
 const baseHeaders = {
   Authorization: `Bearer ${env.NETDASH_BEARER_TOKEN}`
 };
@@ -329,6 +331,22 @@ export async function getEntitlementsCatalog(): Promise<EntitlementCatalogItem[]
   catalogCache.value = catalog;
   catalogCache.at = now;
   return catalog;
+}
+
+export async function fetchServerMapPng(serverId: string): Promise<Uint8Array | null> {
+  const now = Date.now();
+  const cached = mapCache.get(serverId);
+  if (cached && now - cached.at < 5000) {
+    return cached.data;
+  }
+  const url = `${env.NETDASH_API_BASE}/bot/servers/${encodeURIComponent(serverId)}/map.png?size=1200`;
+  const res = await fetchWithRetries(url);
+  if (!res.ok) {
+    return null;
+  }
+  const buffer = new Uint8Array(await res.arrayBuffer());
+  mapCache.set(serverId, { at: now, data: buffer });
+  return buffer;
 }
 
 function extractPlayersList(data: unknown): Array<Record<string, unknown>> {
