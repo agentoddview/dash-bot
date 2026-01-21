@@ -2,6 +2,7 @@
 import { PlayerInfo, Summary } from "../api.js";
 import { env } from "../env.js";
 import { getServerColor } from "./colors.js";
+import { resolveServerDisplayLabel } from "./servers.js";
 
 function formatRoleBreakdown(breakdown?: Record<string, number>) {
   if (!breakdown) {
@@ -79,7 +80,7 @@ export function buildServerCardEmbed(server: Record<string, unknown>, displayLab
   const shortId = serverId ? serverId.slice(0, 8) : "unknown";
   const label = serverName === "(unknown server)" && serverId ? shortId : serverName;
   const color = getServerColor(serverId);
-  const displayColorName = displayLabel ?? color.name;
+  const displayColorName = resolveServerDisplayLabel(serverId, displayLabel);
 
   const embed = new EmbedBuilder()
     .setTitle(`Server ${displayColorName} - ${label} (${getPlayerCount(server)} players)`)

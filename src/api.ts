@@ -342,6 +342,7 @@ export async function getEntitlementsCatalog(): Promise<EntitlementCatalogItem[]
 
 export type MapFetchError = {
   message: string;
+  url?: string;
   status?: number;
   bodySnippet?: string;
 };
@@ -349,19 +350,26 @@ export type MapFetchError = {
 export async function fetchServerMapPng(
   serverId: string,
   label: string,
-  options?: { force?: boolean; ts?: number }
+  options?: { force?: boolean }
 ): Promise<{ data?: Uint8Array; error?: MapFetchError }> {
   const now = Date.now();
-  const cached = mapCache.get(serverId);
+  const cacheKey = `${serverId}|${label}`;
+  const cached = mapCache.get(cacheKey);
   if (!options?.force && cached && now - cached.at < MAP_CACHE_TTL_MS) {
     return { data: cached.data };
   }
+  let requestUrl = "";
   try {
-    const url = new URL(`${env.NETDASH_API_BASE.replace(/\/$/, "")}/map/server.png`);
-    url.searchParams.set("label", label);
-    url.searchParams.set("ts", String(options?.ts ?? now));
-    url.searchParams.set("tz", MAP_TZ);
-    const res = await fetchWithRetries(url.toString(), 2, baseHeaders);
+    const url = new URL(
+      `${env.NETDASH_API_BASE.replace(/\/$/, "")}/bot/servers/${encodeURIComponent(serverId)}/map.png`
+    );
+    url.searchParams.set("serverLabel", label);
+    url.searchParams.set("includeTimestamp", "1");
+    if (MAP_TZ) {
+      url.searchParams.set("tz", MAP_TZ);
+    }
+    requestUrl = url.toString();
+    const res = await fetchWithRetries(requestUrl, 2, baseHeaders);
     if (!res.ok) {
       let bodySnippet = "";
       try {
@@ -373,17 +381,24 @@ export async function fetchServerMapPng(
       return {
         error: {
           message: "server map request failed",
+          url: requestUrl,
           status: res.status,
           bodySnippet
         }
       };
     }
     const buffer = new Uint8Array(await res.arrayBuffer());
-    mapCache.set(serverId, { at: now, data: buffer });
+    mapCache.set(cacheKey, { at: now, data: buffer });
     return { data: buffer };
   } catch (err) {
     const message = err instanceof Error ? err.message : "request failed";
-    return { error: { message: "server map request failed", bodySnippet: message.slice(0, 200) } };
+    return {
+      error: {
+        message: "server map request failed",
+        url: requestUrl || undefined,
+        bodySnippet: message.slice(0, 200)
+      }
+    };
   }
 }
 

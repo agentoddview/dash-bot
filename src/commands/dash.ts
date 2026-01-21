@@ -36,6 +36,7 @@ import {
   buildServerDisplayLabelMap,
   buildServersEmbed
 } from "../ui/embeds.js";
+import { resolveServerDisplayLabel } from "../ui/servers.js";
 import {
   buildServerJoinButtons,
   decodeServerRefreshCustomId,
@@ -447,11 +448,10 @@ async function attachServerMapToEmbed(
   options?: { force?: boolean; fileSuffix?: string }
 ): Promise<{ embed: EmbedBuilder; file?: AttachmentBuilder }> {
   try {
-    const color = getServerColor(serverId).name;
-    const serverLabel = `Server ${displayLabel ?? color}`;
+    const displayName = resolveServerDisplayLabel(serverId, displayLabel);
+    const serverLabel = `Server ${displayName}`;
     const result = await fetchServerMapPng(serverId, serverLabel, {
-      force: options?.force,
-      ts: Date.now()
+      force: options?.force
     });
     if (!result.data) {
       if (result.error) {
@@ -1388,11 +1388,13 @@ function logMapErrorOnce(serverId: string, error: MapFetchError, err?: unknown) 
     return;
   }
   mapErrorLogged.add(serverId);
-  if (err) {
-    console.warn(`${error.message}: ${serverId}`, err);
-    return;
-  }
+  const urlText = error.url ? ` url=${error.url}` : "";
   const statusText = error.status ? ` status=${error.status}` : "";
   const snippet = error.bodySnippet ? ` body="${error.bodySnippet}"` : "";
-  console.warn(`${error.message}: ${serverId}${statusText}${snippet}`);
+  const message = `${error.message}: ${serverId}${urlText}${statusText}${snippet}`;
+  if (err) {
+    console.warn(message, err);
+    return;
+  }
+  console.warn(message);
 }

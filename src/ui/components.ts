@@ -1,6 +1,6 @@
 ﻿import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 import { env } from "../env.js";
-import { getServerColor } from "./colors.js";
+import { resolveServerDisplayLabel } from "./servers.js";
 
 export type ServersPageParams = {
   page: number;
@@ -94,8 +94,7 @@ export function buildServerJoinButtons(servers: Array<Record<string, unknown>>, 
     const placeId = pickString(server, ["placeId", "placeID", "place_id"]);
     const jobId = pickString(server, ["jobId", "gameInstanceId", "instanceId"]);
     const serverId = pickString(server, ["id", "serverId"]) ?? "unknown";
-    const color = getServerColor(serverId);
-    const displayLabel = displayLabels?.[index] ?? color.name;
+    const displayLabel = resolveServerDisplayLabel(serverId, displayLabels?.[index]);
 
     const rowButtons: ButtonBuilder[] = [];
 
