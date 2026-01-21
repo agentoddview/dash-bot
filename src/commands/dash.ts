@@ -25,7 +25,7 @@ import {
   PlayerEntitlementsResponse
 } from "../api.js";
 import { env } from "../env.js";
-import { checkPermissions } from "../permissions.js";
+import { checkPermissions, PermissionLevel } from "../permissions.js";
 import {
   buildHealthEmbed,
   buildNoticeEmbed,
@@ -35,8 +35,12 @@ import {
 } from "../ui/embeds.js";
 import {
   buildServerJoinButtons,
-  buildServersButtons,
+  decodeServerRefreshCustomId,
   decodeServersCustomId,
+  decodeServersRefreshCustomId,
+  encodeServerRefreshCustomId,
+  encodeServersCustomId,
+  encodeServersRefreshCustomId,
   ServersPageParams
 } from "../ui/components.js";
 import { getServerColor } from "../ui/colors.js";
@@ -76,6 +80,9 @@ const CASH_PAGE_SIZE = 15;
 const OWNERSHIP_GROUPS_PER_PAGE = 2;
 const OVERVIEW_CASH_ROWS = 12;
 const WHOIS_CACHE_TTL_MS = 8000;
+const REFRESH_COOLDOWN_MS = 3000;
+
+const refreshCooldowns = new Map<string, number>();
 
 export function serversCommandDefinition() {
   return new SlashCommandBuilder()
@@ -173,34 +180,31 @@ export async function handleHealthCommand(interaction: ChatInputCommandInteracti
 }
 
 export async function handleServersButton(interaction: ButtonInteraction) {
-  const params = decodeServersCustomId(interaction.customId);
-  if (!params) {
+  const pageParams = decodeServersCustomId(interaction.customId);
+  const refreshParams = decodeServersRefreshCustomId(interaction.customId);
+  const serverRefreshId = decodeServerRefreshCustomId(interaction.customId);
+
+  if (!pageParams && !refreshParams && !serverRefreshId) {
     return;
   }
-  const allowed = await ensurePermissions(interaction);
+
+  const allowed = serverRefreshId || refreshParams
+    ? await ensureRefreshPermissions(interaction)
+    : await ensurePermissions(interaction);
   if (!allowed) {
     return;
   }
 
-  try {
-    const data = await fetchServersForList();
-    const result = buildServersEmbed(data, params.page, params.sort);
-    if (result.embeds.length === 0) {
-      await interaction.update({
-        embeds: [buildNoticeEmbed("NetDash Servers", "No servers online.")],
-        components: []
-      });
-      return;
-    }
-    const joinButtons = buildServerJoinButtons(result.servers, result.displayLabels);
-    const paging = buildServersButtons(result.page, result.totalPages, params.sort);
-    await interaction.update({ embeds: result.embeds, components: [...joinButtons, ...paging] });
-  } catch (err) {
-    console.error("servers fetch failed", err);
-    await interaction.reply({
-      embeds: [buildNoticeEmbed("NetDash Servers", "Could not load servers right now. Try again soon.")]
-    });
+  if (serverRefreshId) {
+    await handleServerRefresh(interaction, serverRefreshId);
+    return;
   }
+
+  const params = refreshParams ?? pageParams;
+  if (!params) {
+    return;
+  }
+  await handleServersPageUpdate(interaction, params.page, params.sort, Boolean(refreshParams));
 }
 
 export async function handleWhoisButton(interaction: ButtonInteraction) {
@@ -325,15 +329,152 @@ async function handleServers(
       });
       return;
     }
-    const joinButtons = buildServerJoinButtons(result.servers, result.displayLabels);
-    const paging = buildServersButtons(result.page, result.totalPages, sort);
-    await replyOrEdit(interaction, { embeds: result.embeds, components: [...joinButtons, ...paging] });
+    const components = buildServersComponents(result.servers, result.displayLabels, result.page, result.totalPages, sort);
+    await replyOrEdit(interaction, { embeds: result.embeds, components });
   } catch (err) {
     console.error("servers fetch failed", err);
     await replyOrEdit(interaction, {
       embeds: [buildNoticeEmbed("NetDash Servers", "Could not load servers right now. Try again soon.")]
     });
   }
+}
+
+async function handleServersPageUpdate(
+  interaction: ButtonInteraction,
+  page: number,
+  sort: ServersPageParams["sort"],
+  isRefresh: boolean
+) {
+  try {
+    const data = await fetchServersForList();
+    const result = buildServersEmbed(data, page, sort);
+    if (result.embeds.length === 0) {
+      await interaction.update({
+        embeds: [buildNoticeEmbed("NetDash Servers", "No servers online.")],
+        components: []
+      });
+      return;
+    }
+    const components = buildServersComponents(result.servers, result.displayLabels, result.page, result.totalPages, sort);
+    await interaction.update({ embeds: result.embeds, components });
+  } catch (err) {
+    console.error("servers fetch failed", err);
+    if (isRefresh) {
+      await interaction.reply({
+        embeds: [buildNoticeEmbed("NetDash Servers", "Could not refresh right now. Try again soon.")],
+        ephemeral: true
+      });
+      return;
+    }
+    await interaction.reply({
+      embeds: [buildNoticeEmbed("NetDash Servers", "Could not load servers right now. Try again soon.")]
+    });
+  }
+}
+
+async function handleServerRefresh(interaction: ButtonInteraction, serverId: string) {
+  try {
+    const data = await getServerRawById(serverId);
+    if (!data) {
+      await interaction.reply({
+        embeds: [buildNoticeEmbed("NetDash Server", "Server not found.")],
+        ephemeral: true
+      });
+      return;
+    }
+    const servers = await fetchServersForList();
+    const labelMap = buildServerDisplayLabelMap(servers, "players");
+    const actualId = pickString(data, ["id", "serverId"]) ?? serverId;
+    const displayLabel = labelMap.get(actualId);
+    const embed = buildServerCardEmbed(data, displayLabel);
+    const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
+    await interaction.update({ embeds: [embed], components });
+  } catch (err) {
+    console.error("server refresh failed", err);
+    await interaction.reply({
+      embeds: [buildNoticeEmbed("NetDash Server", "Could not refresh right now. Try again soon.")],
+      ephemeral: true
+    });
+  }
+}
+
+function buildServersComponents(
+  servers: Array<Record<string, unknown>>,
+  displayLabels: string[],
+  page: number,
+  totalPages: number,
+  sort: ServersPageParams["sort"]
+) {
+  const rows = buildServerJoinButtons(servers, displayLabels);
+  const controls = buildServersControlButtons(page, totalPages, sort);
+  return appendControlsToRows(rows, controls);
+}
+
+function buildServerComponents(
+  server: Record<string, unknown>,
+  displayLabel: string | undefined,
+  serverId: string
+) {
+  const rows = buildServerJoinButtons([server], displayLabel ? [displayLabel] : undefined);
+  const refreshButton = new ButtonBuilder()
+    .setCustomId(encodeServerRefreshCustomId(serverId))
+    .setLabel("Refresh")
+    .setStyle(ButtonStyle.Secondary);
+  return appendControlsToRows(rows, [refreshButton]);
+}
+
+function buildServersControlButtons(page: number, totalPages: number, sort: ServersPageParams["sort"]) {
+  const buttons: ButtonBuilder[] = [];
+  if (Number.isFinite(totalPages) && totalPages > 1) {
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(encodeServersCustomId({ page: Math.max(1, page - 1), sort }))
+        .setLabel("Prev")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page <= 1)
+    );
+    buttons.push(
+      new ButtonBuilder()
+        .setCustomId(encodeServersCustomId({ page: Math.min(totalPages, page + 1), sort }))
+        .setLabel("Next")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(page >= totalPages)
+    );
+  }
+  buttons.push(
+    new ButtonBuilder()
+      .setCustomId(encodeServersRefreshCustomId({ page, sort }))
+      .setLabel("Refresh")
+      .setStyle(ButtonStyle.Secondary)
+  );
+  return buttons;
+}
+
+function appendControlsToRows(
+  rows: Array<ActionRowBuilder<ButtonBuilder>>,
+  buttons: ButtonBuilder[]
+) {
+  if (buttons.length === 0) {
+    return rows;
+  }
+  if (rows.length === 0) {
+    return [new ActionRowBuilder<ButtonBuilder>().addComponents(buttons)];
+  }
+  const lastRow = rows[rows.length - 1];
+  const available = 5 - lastRow.components.length;
+  if (available >= buttons.length) {
+    lastRow.addComponents(buttons);
+    return rows;
+  }
+  const head = buttons.slice(0, available);
+  if (head.length > 0) {
+    lastRow.addComponents(head);
+  }
+  const remaining = buttons.slice(available);
+  if (remaining.length > 0 && rows.length < 5) {
+    rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(remaining));
+  }
+  return rows;
 }
 
 async function handleServerById(interaction: ChatInputCommandInteraction, serverId: string) {
@@ -350,8 +491,8 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
     const actualId = pickString(data, ["id", "serverId"]) ?? serverId;
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
-    const joinButtons = buildServerJoinButtons([data]);
-    await replyOrEdit(interaction, { embeds: [embed], components: joinButtons });
+    const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
+    await replyOrEdit(interaction, { embeds: [embed], components });
   } catch (err) {
     console.error("server fetch failed", err);
     await replyOrEdit(interaction, {
@@ -1014,10 +1155,11 @@ function getPlayersLength(value: unknown) {
 }
 
 async function ensurePermissions(
-  interaction: ChatInputCommandInteraction | ButtonInteraction
+  interaction: ChatInputCommandInteraction | ButtonInteraction,
+  level: PermissionLevel = "basic"
 ) {
   try {
-    const result = await checkPermissions(interaction.user.id);
+    const result = await checkPermissions(interaction.user.id, level);
     if (!result.allowed) {
       const message = permissionMessage(result.reason);
       await interaction.reply({
@@ -1033,6 +1175,20 @@ async function ensurePermissions(
     return false;
   }
   return true;
+}
+
+async function ensureRefreshPermissions(interaction: ButtonInteraction) {
+  const now = Date.now();
+  const last = refreshCooldowns.get(interaction.user.id);
+  if (last && now - last < REFRESH_COOLDOWN_MS) {
+    await interaction.reply({
+      embeds: [buildNoticeEmbed("Refresh", "Please wait a moment before refreshing again.")],
+      ephemeral: true
+    });
+    return false;
+  }
+  refreshCooldowns.set(interaction.user.id, now);
+  return ensurePermissions(interaction, "refresh");
 }
 
 function permissionMessage(reason?: string) {

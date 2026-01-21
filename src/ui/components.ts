@@ -8,6 +8,8 @@ export type ServersPageParams = {
 };
 
 const serversCustomIdPrefix = "dash_servers";
+const serversRefreshPrefix = "servers_refresh";
+const serverRefreshPrefix = "server_refresh";
 
 export function encodeServersCustomId(params: ServersPageParams) {
   return `${serversCustomIdPrefix}:${params.page}:${params.sort}`;
@@ -27,6 +29,41 @@ export function decodeServersCustomId(customId: string): ServersPageParams | nul
     return null;
   }
   return { page, sort };
+}
+
+export function encodeServersRefreshCustomId(params: ServersPageParams) {
+  return `${serversRefreshPrefix}:${params.page}:${params.sort}`;
+}
+
+export function decodeServersRefreshCustomId(customId: string): ServersPageParams | null {
+  if (!customId.startsWith(`${serversRefreshPrefix}:`)) {
+    return null;
+  }
+  const parts = customId.split(":");
+  if (parts.length !== 3) {
+    return null;
+  }
+  const page = Number(parts[1]);
+  const sort = parts[2] === "name" ? "name" : "players";
+  if (!Number.isFinite(page) || page < 1) {
+    return null;
+  }
+  return { page, sort };
+}
+
+export function encodeServerRefreshCustomId(serverId: string) {
+  return `${serverRefreshPrefix}:${serverId}`;
+}
+
+export function decodeServerRefreshCustomId(customId: string) {
+  if (!customId.startsWith(`${serverRefreshPrefix}:`)) {
+    return null;
+  }
+  const parts = customId.split(":");
+  if (parts.length !== 2) {
+    return null;
+  }
+  return parts[1];
 }
 
 export function buildServersButtons(page: number, totalPages: number, sort: ServersPageParams["sort"]) {
