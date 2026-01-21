@@ -64,12 +64,14 @@ type OwnershipEntry = {
   name: string;
   status: "Owned" | "Access";
   lastChangedAt?: string | number;
+  busModelId?: string;
 };
 
 type OwnershipGroup = {
-  busName: string;
-  status: "Owned" | "Access";
-  lastChangedAt?: string | number;
+  busModelId: string;
+  busDisplayName: string;
+  busStatus?: "Owned" | "Access";
+  busLastChangedAt?: string | number;
   wraps: OwnershipEntry[];
 };
 
@@ -77,7 +79,6 @@ const whoisSearchCache = new Map<string, WhoisSearchCacheEntry>();
 const whoisDataCache = new Map<string, WhoisDataCacheEntry>();
 
 const CASH_PAGE_SIZE = 15;
-const OWNERSHIP_GROUPS_PER_PAGE = 2;
 const OVERVIEW_CASH_ROWS = 12;
 const WHOIS_CACHE_TTL_MS = 8000;
 const REFRESH_COOLDOWN_MS = 3000;
@@ -588,19 +589,21 @@ function buildCashPageEmbed(detail: PlayerDetail, cashRows: PlayerCashLogRow[], 
 function buildOwnershipPageEmbed(detail: PlayerDetail, groups: OwnershipGroup[], page: number) {
   const embed = buildWhoisBaseEmbed(detail);
 
-  const totalPages = Math.max(1, Math.ceil(groups.length / OWNERSHIP_GROUPS_PER_PAGE));
+  const groupsPerPage = getOwnershipGroupsPerPage(groups.length);
+  const totalPages = Math.max(1, Math.ceil(groups.length / groupsPerPage));
   const currentPage = Math.min(Math.max(1, page), totalPages);
-  const start = (currentPage - 1) * OWNERSHIP_GROUPS_PER_PAGE;
-  const slice = groups.slice(start, start + OWNERSHIP_GROUPS_PER_PAGE);
+  const start = (currentPage - 1) * groupsPerPage;
+  const slice = groups.slice(start, start + groupsPerPage);
 
   embed.addFields({
-    name: `Ownership (Page ${currentPage}/${totalPages})`,
+    name: `Ownership (Bus ${currentPage}/${totalPages})`,
     value: slice.length > 0 ? "See below." : "No ownership data.",
     inline: false
   });
 
   for (const group of slice) {
-    const header = `${group.busName} - ${group.status}${formatOwnershipTime(group.lastChangedAt)}`;
+    const status = group.busStatus ? ` - ${group.busStatus}${formatOwnershipTime(group.busLastChangedAt)}` : "";
+    const header = `${group.busDisplayName}${status}`;
     const wrapLines = group.wraps.map((wrap) => {
       const time = formatOwnershipTime(wrap.lastChangedAt);
       return `- ${wrap.name} - ${wrap.status}${time}`;
@@ -677,50 +680,73 @@ function buildOwnershipData(entitlements: PlayerEntitlementsResponse, catalog: E
 
 function buildOwnershipGroups(entitlements: PlayerEntitlementsResponse, catalog: EntitlementCatalogItem[]) {
   const catalogMap = new Map(catalog.map((item) => [item.entitlementId, item]));
-  const busModelMap = buildBusModelMap(catalog);
-
   const groups = new Map<string, OwnershipGroup>();
-  const buses = entitlements.buses
-    .map((entry) => mapOwnershipEntry(entry, catalogMap))
-    .filter((entry): entry is OwnershipEntry => Boolean(entry));
+  let unknownWraps = 0;
 
-  for (const entry of buses) {
-    groups.set(entry.name, {
-      busName: entry.name,
-      status: entry.status,
-      lastChangedAt: entry.lastChangedAt,
+  for (const entry of entitlements.buses) {
+    const status = resolveOwnershipStatus(entry);
+    if (!status) {
+      continue;
+    }
+    const busModelId = parseBusKey(entry.key) ?? entry.key;
+    const busDisplayName = getBusDisplayName(busModelId, catalogMap);
+    const group = groups.get(busModelId) ?? {
+      busModelId,
+      busDisplayName,
       wraps: []
+    };
+    group.busStatus = status;
+    group.busLastChangedAt = entry.lastChangedAt;
+    groups.set(busModelId, group);
+  }
+
+  for (const entry of entitlements.wraps) {
+    const status = resolveOwnershipStatus(entry);
+    if (!status) {
+      continue;
+    }
+    const parsed = parseWrapKey(entry.key);
+    const busModelId = parsed?.busModelId ?? "Unknown";
+    const wrapName = getWrapDisplayName(entry.key, parsed?.wrapIdOrName, catalogMap);
+    if (!parsed) {
+      unknownWraps += 1;
+    }
+    const group = groups.get(busModelId) ?? {
+      busModelId,
+      busDisplayName: busModelId === "Unknown" ? "Unknown Bus" : getBusDisplayName(busModelId, catalogMap),
+      wraps: []
+    };
+    group.wraps.push({
+      key: entry.key,
+      name: wrapName,
+      status,
+      lastChangedAt: entry.lastChangedAt,
+      busModelId
+    });
+    groups.set(busModelId, group);
+  }
+
+  for (const group of groups.values()) {
+    group.wraps.sort((a, b) => {
+      const statusOrder = ownershipStatusRank(a.status) - ownershipStatusRank(b.status);
+      if (statusOrder !== 0) {
+        return statusOrder;
+      }
+      return a.name.localeCompare(b.name);
     });
   }
 
-  const wraps = entitlements.wraps
-    .map((entry) => mapOwnershipEntry(entry, catalogMap, true))
-    .filter((entry): entry is OwnershipEntry => Boolean(entry));
-
-  for (const entry of wraps) {
-    const wrapCatalog = catalogMap.get(entry.key);
-    const busModel = wrapCatalog?.busModel;
-    const busLabel = busModel ? (busModelMap.get(busModel) ?? busModel) : "Unknown Bus";
-
-    const group = groups.get(busLabel) ?? {
-      busName: busLabel,
-      status: entry.status,
-      wraps: []
-    };
-    if (entry.status === "Owned" && group.status !== "Owned") {
-      group.status = "Owned";
-    }
-    const entryTime = toUnixSeconds(entry.lastChangedAt);
-    const groupTime = toUnixSeconds(group.lastChangedAt);
-    if ((entryTime ?? 0) > (groupTime ?? 0)) {
-      group.lastChangedAt = entry.lastChangedAt;
-    }
-    group.wraps.push(entry);
-    groups.set(busLabel, group);
-  }
-
   const list = Array.from(groups.values());
-  list.sort((a, b) => (toUnixSeconds(b.lastChangedAt) ?? 0) - (toUnixSeconds(a.lastChangedAt) ?? 0));
+  list.sort((a, b) => {
+    const aHasBus = a.busStatus ? 1 : 0;
+    const bHasBus = b.busStatus ? 1 : 0;
+    if (aHasBus !== bHasBus) {
+      return bHasBus - aHasBus;
+    }
+    return a.busDisplayName.localeCompare(b.busDisplayName);
+  });
+
+  console.log(`[whois] ownership groups=${list.length} wraps=${entitlements.wraps.length} buses=${entitlements.buses.length} unknownWraps=${unknownWraps}`);
   return list;
 }
 
@@ -735,8 +761,8 @@ function mapOwnershipEntry(
   }
   const item = catalogMap.get(entry.key);
   const name = isWrap
-    ? item?.name ?? item?.model ?? entry.key
-    : item?.model ?? item?.name ?? entry.key;
+    ? item?.name ?? item?.model ?? cleanWrapName(entry.key)
+    : item?.model ?? item?.name ?? cleanBusName(entry.key);
 
   return {
     key: entry.key,
@@ -754,6 +780,72 @@ function resolveOwnershipStatus(entry: PlayerEntitlementEntry) {
     return "Access" as const;
   }
   return null;
+}
+
+function parseBusKey(key: string) {
+  const trimmed = key.trim();
+  if (!trimmed.startsWith("bus:")) {
+    return null;
+  }
+  const parts = trimmed.split(":");
+  if (parts.length < 2) {
+    return null;
+  }
+  const busModelId = parts[1]?.trim();
+  return busModelId ? busModelId : null;
+}
+
+function parseWrapKey(key: string) {
+  const trimmed = key.trim();
+  if (!trimmed.startsWith("wrap:")) {
+    return null;
+  }
+  const parts = trimmed.split(":");
+  if (parts.length < 3) {
+    return null;
+  }
+  const busModelId = parts[1]?.trim();
+  const wrapIdOrName = parts.slice(2).join(":").trim();
+  if (!busModelId || !wrapIdOrName) {
+    return null;
+  }
+  return { busModelId, wrapIdOrName };
+}
+
+function cleanBusName(key: string) {
+  return parseBusKey(key) ?? key;
+}
+
+function cleanWrapName(key: string) {
+  const parsed = parseWrapKey(key);
+  if (parsed) {
+    return parsed.wrapIdOrName;
+  }
+  return key;
+}
+
+function getBusDisplayName(busModelId: string, catalogMap: Map<string, EntitlementCatalogItem>) {
+  const entry = catalogMap.get(`bus:${busModelId}`);
+  return entry?.model ?? entry?.name ?? busModelId;
+}
+
+function getWrapDisplayName(
+  key: string,
+  wrapIdOrName: string | undefined,
+  catalogMap: Map<string, EntitlementCatalogItem>
+) {
+  const entry = catalogMap.get(key);
+  if (entry?.name || entry?.model) {
+    return entry.name ?? entry.model ?? key;
+  }
+  if (wrapIdOrName && wrapIdOrName.length > 0) {
+    return wrapIdOrName;
+  }
+  return key;
+}
+
+function ownershipStatusRank(status: OwnershipEntry["status"]) {
+  return status === "Owned" ? 0 : 1;
 }
 
 function countOwnership(entitlements: PlayerEntitlementsResponse) {
@@ -807,6 +899,13 @@ function formatOwnershipTime(value?: string | number) {
   return time ? ` (last changed ${time})` : "";
 }
 
+function getOwnershipGroupsPerPage(count: number) {
+  if (count <= 2) {
+    return 2;
+  }
+  return 1;
+}
+
 function buildWhoisComponents(
   section: WhoisSection,
   userId: string,
@@ -858,7 +957,8 @@ function buildWhoisComponents(
   }
 
   if (section === "ownership") {
-    const totalPages = Math.max(1, Math.ceil(ownershipGroupsCount / OWNERSHIP_GROUPS_PER_PAGE));
+    const groupsPerPage = getOwnershipGroupsPerPage(ownershipGroupsCount);
+    const totalPages = Math.max(1, Math.ceil(ownershipGroupsCount / groupsPerPage));
     if (totalPages > 1) {
       const row = new ActionRowBuilder<ButtonBuilder>();
       if (ownershipPage > 1) {
