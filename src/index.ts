@@ -7,6 +7,7 @@ import {
   handleServerAutocomplete,
   handleServerCommand,
   handleWhoisAutocomplete,
+  handleWhoisButton,
   handleWhoisCommand
 } from "./commands/dash.js";
 import { registerCommands } from "./commands/register.js";
@@ -54,6 +55,10 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
       return;
     }
     if (interaction.isButton()) {
+      if (interaction.customId.startsWith("whois:")) {
+        await handleWhoisButton(interaction);
+        return;
+      }
       await handleServersButton(interaction);
     }
   } catch (err) {

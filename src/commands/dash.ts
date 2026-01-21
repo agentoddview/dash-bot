@@ -1,6 +1,9 @@
 ﻿import {
+  ActionRowBuilder,
   AutocompleteInteraction,
+  ButtonBuilder,
   ButtonInteraction,
+  ButtonStyle,
   ChatInputCommandInteraction,
   EmbedBuilder,
   InteractionEditReplyOptions,
@@ -16,9 +19,10 @@ import {
   getPlayerEntitlements,
   getServerRawById,
   getServersRaw,
-  PlayerCashLogItem,
+  PlayerCashLogRow,
   PlayerDetail,
-  PlayerEntitlementItem
+  PlayerEntitlementEntry,
+  PlayerEntitlementsResponse
 } from "../api.js";
 import { env } from "../env.js";
 import { checkPermissions } from "../permissions.js";
@@ -41,7 +45,36 @@ export type WhoisSearchCacheEntry = {
   results: Array<{ userId: string; username?: string; online?: boolean; lastSeen?: string; serverId?: string }>;
 };
 
+type WhoisDataCacheEntry = {
+  at: number;
+  detail: PlayerDetail;
+  cashRows: PlayerCashLogRow[];
+  entitlements: PlayerEntitlementsResponse;
+};
+
+type WhoisSection = "overview" | "cash" | "ownership";
+
+type OwnershipEntry = {
+  key: string;
+  name: string;
+  status: "Owned" | "Access";
+  lastChangedAt?: string | number;
+};
+
+type OwnershipGroup = {
+  busName: string;
+  status: "Owned" | "Access";
+  lastChangedAt?: string | number;
+  wraps: OwnershipEntry[];
+};
+
 const whoisSearchCache = new Map<string, WhoisSearchCacheEntry>();
+const whoisDataCache = new Map<string, WhoisDataCacheEntry>();
+
+const CASH_PAGE_SIZE = 15;
+const OWNERSHIP_GROUPS_PER_PAGE = 2;
+const OVERVIEW_CASH_ROWS = 12;
+const WHOIS_CACHE_TTL_MS = 8000;
 
 export function serversCommandDefinition() {
   return new SlashCommandBuilder()
@@ -169,6 +202,61 @@ export async function handleServersButton(interaction: ButtonInteraction) {
   }
 }
 
+export async function handleWhoisButton(interaction: ButtonInteraction) {
+  const params = decodeWhoisCustomId(interaction.customId);
+  if (!params) {
+    return;
+  }
+  const allowed = await ensurePermissions(interaction);
+  if (!allowed) {
+    return;
+  }
+
+  try {
+    const data = await getWhoisData(params.userId);
+    if (!data) {
+      await interaction.update({
+        embeds: [buildNoticeEmbed("NetDash Player", "Player not found.")],
+        components: []
+      });
+      return;
+    }
+
+    if (params.section === "cash") {
+      const cashEmbed = buildCashPageEmbed(data.detail, data.cashRows, params.page);
+      const components = buildWhoisComponents("cash", params.userId, data.cashRows.length, 0, params.page, 1);
+      await interaction.update({ embeds: [cashEmbed], components });
+      return;
+    }
+
+    if (params.section === "ownership") {
+      const catalog = await getEntitlementsCatalog();
+      const ownershipGroups = buildOwnershipGroups(data.entitlements, catalog);
+      const ownershipEmbed = buildOwnershipPageEmbed(data.detail, ownershipGroups, params.page);
+      const components = buildWhoisComponents(
+        "ownership",
+        params.userId,
+        0,
+        ownershipGroups.length,
+        1,
+        params.page
+      );
+      await interaction.update({ embeds: [ownershipEmbed], components });
+      return;
+    }
+
+    const catalog = await getEntitlementsCatalog();
+    const overview = buildWhoisOverviewEmbed(data.detail, data.cashRows, data.entitlements, catalog);
+    const components = buildWhoisComponents("overview", params.userId, data.cashRows.length, data.entitlements.wraps.length, 1, 1);
+    await interaction.update({ embeds: [overview], components });
+  } catch (err) {
+    console.error("whois button failed", err);
+    await interaction.reply({
+      embeds: [buildNoticeEmbed("NetDash Player", "Could not load player data right now. Try again soon.")]
+    });
+  }
+}
+
 export async function handleServerAutocomplete(interaction: AutocompleteInteraction) {
   const focused = interaction.options.getFocused(true);
   if (focused.name !== "server") {
@@ -271,22 +359,25 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
   const robloxUserId = interaction.options.getString("query", true).trim();
 
   try {
-    const [detail, cashLog, entitlements, catalog] = await Promise.all([
-      getPlayerDetail(robloxUserId),
-      getPlayerCashLog(robloxUserId, 10),
-      getPlayerEntitlements(robloxUserId),
-      getEntitlementsCatalog()
-    ]);
-
-    if (!detail) {
+    const data = await getWhoisData(robloxUserId);
+    if (!data) {
       await replyOrEdit(interaction, {
         embeds: [buildNoticeEmbed("NetDash Player", "Player not found.")]
       });
       return;
     }
 
-    const embed = buildPlayerDetailEmbed(detail, cashLog, entitlements, catalog);
-    await replyOrEdit(interaction, { embeds: [embed] });
+    const catalog = await getEntitlementsCatalog();
+    const embed = buildWhoisOverviewEmbed(data.detail, data.cashRows, data.entitlements, catalog);
+    const components = buildWhoisComponents(
+      "overview",
+      data.detail.userId,
+      data.cashRows.length,
+      data.entitlements.wraps.length,
+      1,
+      1
+    );
+    await replyOrEdit(interaction, { embeds: [embed], components });
   } catch (err) {
     console.error("players fetch failed", err);
     await replyOrEdit(interaction, {
@@ -295,12 +386,91 @@ async function handleWho(interaction: ChatInputCommandInteraction) {
   }
 }
 
-function buildPlayerDetailEmbed(
+function buildWhoisOverviewEmbed(
   detail: PlayerDetail,
-  cashLog: PlayerCashLogItem[],
-  entitlements: PlayerEntitlementItem[],
+  cashRows: PlayerCashLogRow[],
+  entitlements: PlayerEntitlementsResponse,
   catalog: EntitlementCatalogItem[]
 ) {
+  const embed = buildWhoisBaseEmbed(detail);
+
+  const cashLines = buildCashLogLines(cashRows, OVERVIEW_CASH_ROWS);
+  embed.addFields({
+    name: "Recent Cash",
+    value: cashLines.length > 0 ? cashLines.join("\n") : "No recent cash activity.",
+    inline: false
+  });
+
+  const ownershipData = buildOwnershipData(entitlements, catalog);
+  embed.addFields({
+    name: "Ownership",
+    value: ownershipData.summary,
+    inline: false
+  });
+  embed.addFields({
+    name: "Top Buses",
+    value: ownershipData.busLines.length > 0 ? ownershipData.busLines.join("\n") : "No buses listed.",
+    inline: false
+  });
+  embed.addFields({
+    name: "Top Wraps",
+    value: ownershipData.wrapLines.length > 0 ? ownershipData.wrapLines.join("\n") : "No wraps listed.",
+    inline: false
+  });
+
+  return embed;
+}
+
+function buildCashPageEmbed(detail: PlayerDetail, cashRows: PlayerCashLogRow[], page: number) {
+  const embed = buildWhoisBaseEmbed(detail);
+
+  const totalPages = Math.max(1, Math.ceil(cashRows.length / CASH_PAGE_SIZE));
+  const currentPage = Math.min(Math.max(1, page), totalPages);
+  const start = (currentPage - 1) * CASH_PAGE_SIZE;
+  const slice = cashRowsSorted(cashRows).slice(start, start + CASH_PAGE_SIZE);
+  const lines = buildCashLogLines(slice, CASH_PAGE_SIZE);
+
+  embed.addFields({
+    name: `Cash Log (Page ${currentPage}/${totalPages})`,
+    value: lines.length > 0 ? lines.join("\n") : "No cash log entries.",
+    inline: false
+  });
+
+  return embed;
+}
+
+function buildOwnershipPageEmbed(detail: PlayerDetail, groups: OwnershipGroup[], page: number) {
+  const embed = buildWhoisBaseEmbed(detail);
+
+  const totalPages = Math.max(1, Math.ceil(groups.length / OWNERSHIP_GROUPS_PER_PAGE));
+  const currentPage = Math.min(Math.max(1, page), totalPages);
+  const start = (currentPage - 1) * OWNERSHIP_GROUPS_PER_PAGE;
+  const slice = groups.slice(start, start + OWNERSHIP_GROUPS_PER_PAGE);
+
+  embed.addFields({
+    name: `Ownership (Page ${currentPage}/${totalPages})`,
+    value: slice.length > 0 ? "See below." : "No ownership data.",
+    inline: false
+  });
+
+  for (const group of slice) {
+    const header = `${group.busName} - ${group.status}${formatOwnershipTime(group.lastChangedAt)}`;
+    const wrapLines = group.wraps.map((wrap) => {
+      const time = formatOwnershipTime(wrap.lastChangedAt);
+      return `- ${wrap.name} - ${wrap.status}${time}`;
+    });
+    const lines = truncateLines([header, ...wrapLines], 1024, group.wraps.length > wrapLines.length);
+    embed.addFields({
+      name: "Bus Group",
+      value: lines.join("\n"),
+      inline: false
+    });
+  }
+
+  return embed;
+}
+
+function buildWhoisBaseEmbed(detail: PlayerDetail) {
   const username = detail.username ?? `User ${detail.userId}`;
   const profileUrl = `${env.FRONTEND_BASE_URL.replace(/\/$/, "")}/players/${encodeURIComponent(detail.userId)}`;
   const status = formatPlayerStatus(detail.online, detail.serverId);
@@ -311,7 +481,7 @@ function buildPlayerDetailEmbed(
   const lastCash = detail.lastCash !== undefined ? formatCurrency(detail.lastCash) : "-";
   const groupRank = Number.isFinite(detail.groupRank) ? String(detail.groupRank) : "-";
 
-  const embed = new EmbedBuilder()
+  return new EmbedBuilder()
     .setTitle(username)
     .setDescription(`[Open in NetDash](${profileUrl})`)
     .addFields(
@@ -321,32 +491,268 @@ function buildPlayerDetailEmbed(
       { name: "Last cash", value: lastCash, inline: true },
       { name: "Group rank", value: groupRank, inline: true }
     );
+}
 
-  const cashLines = buildCashLogLines(cashLog, 10);
-  embed.addFields({
-    name: "Recent Cash",
-    value: cashLines.length > 0 ? cashLines.join("\n") : "No recent cash activity.",
-    inline: false
-  });
-
-  const ownership = buildOwnershipSummary(entitlements, catalog, 5, 8);
-  embed.addFields({
-    name: "Ownership",
-    value: ownership.summary,
-    inline: false
-  });
-  embed.addFields({
-    name: "Top Buses",
-    value: ownership.busLines.length > 0 ? ownership.busLines.join("\n") : "No buses listed.",
-    inline: false
-  });
-  embed.addFields({
-    name: "Top Wraps",
-    value: ownership.wrapLines.length > 0 ? ownership.wrapLines.join("\n") : "No wraps listed.",
-    inline: false
+function buildCashLogLines(rows: PlayerCashLogRow[], max: number) {
+  const sorted = cashRowsSorted(rows).slice(0, max);
+  const lines = sorted.map((entry, index) => {
+    const cash = formatCurrency(entry.cash ?? 0);
+    const next = sorted[index + 1];
+    const delta = next ? (entry.cash ?? 0) - (next.cash ?? 0) : undefined;
+    const deltaText = delta !== undefined
+      ? ` (${delta >= 0 ? "+" : ""}${formatDelta(delta)})`
+      : "";
+    const source = entry.source ? ` - ${entry.source}` : "";
+    const time = entry.ts ? ` - ${formatRelativeTime(entry.ts)}` : "";
+    return `${cash}${deltaText}${source}${time}`;
   });
 
-  return embed;
+  return truncateLines(lines, 1024);
+}
+
+function buildOwnershipData(entitlements: PlayerEntitlementsResponse, catalog: EntitlementCatalogItem[]) {
+  const catalogMap = new Map(catalog.map((item) => [item.entitlementId, item]));
+  const busModelMap = buildBusModelMap(catalog);
+
+  const buses = entitlements.buses
+    .map((entry) => mapOwnershipEntry(entry, catalogMap))
+    .filter((entry): entry is OwnershipEntry => Boolean(entry));
+  const wraps = entitlements.wraps
+    .map((entry) => mapOwnershipEntry(entry, catalogMap, true))
+    .filter((entry): entry is OwnershipEntry => Boolean(entry));
+
+  const counts = countOwnership(entitlements);
+  const summary = `Buses: Owned ${counts.busesOwned}, Access ${counts.busesAccess}\nWraps: Owned ${counts.wrapsOwned}, Access ${counts.wrapsAccess}`;
+  const busLines = formatOwnershipLines(buses, 5);
+  const wrapLines = formatOwnershipLines(wraps, 8);
+
+  return { summary, busLines, wrapLines, catalogMap, busModelMap, buses, wraps };
+}
+
+function buildOwnershipGroups(entitlements: PlayerEntitlementsResponse, catalog: EntitlementCatalogItem[]) {
+  const catalogMap = new Map(catalog.map((item) => [item.entitlementId, item]));
+  const busModelMap = buildBusModelMap(catalog);
+
+  const groups = new Map<string, OwnershipGroup>();
+  const buses = entitlements.buses
+    .map((entry) => mapOwnershipEntry(entry, catalogMap))
+    .filter((entry): entry is OwnershipEntry => Boolean(entry));
+
+  for (const entry of buses) {
+    groups.set(entry.name, {
+      busName: entry.name,
+      status: entry.status,
+      lastChangedAt: entry.lastChangedAt,
+      wraps: []
+    });
+  }
+
+  const wraps = entitlements.wraps
+    .map((entry) => mapOwnershipEntry(entry, catalogMap, true))
+    .filter((entry): entry is OwnershipEntry => Boolean(entry));
+
+  for (const entry of wraps) {
+    const wrapCatalog = catalogMap.get(entry.key);
+    const busModel = wrapCatalog?.busModel;
+    const busLabel = busModel ? (busModelMap.get(busModel) ?? busModel) : "Unknown Bus";
+
+    const group = groups.get(busLabel) ?? {
+      busName: busLabel,
+      status: entry.status,
+      wraps: []
+    };
+    if (entry.status === "Owned" && group.status !== "Owned") {
+      group.status = "Owned";
+    }
+    const entryTime = toUnixSeconds(entry.lastChangedAt);
+    const groupTime = toUnixSeconds(group.lastChangedAt);
+    if ((entryTime ?? 0) > (groupTime ?? 0)) {
+      group.lastChangedAt = entry.lastChangedAt;
+    }
+    group.wraps.push(entry);
+    groups.set(busLabel, group);
+  }
+
+  const list = Array.from(groups.values());
+  list.sort((a, b) => (toUnixSeconds(b.lastChangedAt) ?? 0) - (toUnixSeconds(a.lastChangedAt) ?? 0));
+  return list;
+}
+
+function mapOwnershipEntry(
+  entry: PlayerEntitlementEntry,
+  catalogMap: Map<string, EntitlementCatalogItem>,
+  isWrap = false
+): OwnershipEntry | null {
+  const status = resolveOwnershipStatus(entry);
+  if (!status) {
+    return null;
+  }
+  const item = catalogMap.get(entry.key);
+  const name = isWrap
+    ? item?.name ?? item?.model ?? entry.key
+    : item?.model ?? item?.name ?? entry.key;
+
+  return {
+    key: entry.key,
+    name,
+    status,
+    lastChangedAt: entry.lastChangedAt
+  };
+}
+
+function resolveOwnershipStatus(entry: PlayerEntitlementEntry) {
+  if (entry.owned === true || entry.owned === 1) {
+    return "Owned" as const;
+  }
+  if (entry.access === true || entry.access === 1) {
+    return "Access" as const;
+  }
+  return null;
+}
+
+function countOwnership(entitlements: PlayerEntitlementsResponse) {
+  let busesOwned = 0;
+  let busesAccess = 0;
+  let wrapsOwned = 0;
+  let wrapsAccess = 0;
+
+  for (const entry of entitlements.buses) {
+    if (entry.owned === true || entry.owned === 1) {
+      busesOwned += 1;
+    } else if (entry.access === true || entry.access === 1) {
+      busesAccess += 1;
+    }
+  }
+
+  for (const entry of entitlements.wraps) {
+    if (entry.owned === true || entry.owned === 1) {
+      wrapsOwned += 1;
+    } else if (entry.access === true || entry.access === 1) {
+      wrapsAccess += 1;
+    }
+  }
+
+  return { busesOwned, busesAccess, wrapsOwned, wrapsAccess };
+}
+
+function buildBusModelMap(catalog: EntitlementCatalogItem[]) {
+  const map = new Map<string, string>();
+  for (const item of catalog) {
+    if (item.model) {
+      const label = item.model ?? item.name ?? item.entitlementId;
+      map.set(item.model, label);
+    }
+  }
+  return map;
+}
+
+function formatOwnershipLines(entries: OwnershipEntry[], max: number) {
+  const sorted = entries.slice().sort((a, b) => (toUnixSeconds(b.lastChangedAt) ?? 0) - (toUnixSeconds(a.lastChangedAt) ?? 0));
+  const lines = sorted.slice(0, max).map((entry) => {
+    const time = formatOwnershipTime(entry.lastChangedAt);
+    return `${entry.name} - ${entry.status}${time}`;
+  });
+
+  return truncateLines(lines, 1024, entries.length > max);
+}
+
+function formatOwnershipTime(value?: string | number) {
+  const time = formatRelativeTime(value);
+  return time ? ` (last changed ${time})` : "";
+}
+
+function buildWhoisComponents(
+  section: WhoisSection,
+  userId: string,
+  cashRows: number,
+  ownershipGroupsCount: number,
+  cashPage: number,
+  ownershipPage: number
+) {
+  const rows: Array<ActionRowBuilder<ButtonBuilder>> = [];
+
+  const toggleRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder()
+      .setCustomId(encodeWhoisCustomId("cash", userId, 1))
+      .setLabel("Cash ▶")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(section === "cash"),
+    new ButtonBuilder()
+      .setCustomId(encodeWhoisCustomId("ownership", userId, 1))
+      .setLabel("Ownership ▶")
+      .setStyle(ButtonStyle.Secondary)
+      .setDisabled(section === "ownership")
+  );
+  rows.push(toggleRow);
+
+  if (section === "cash") {
+    const totalPages = Math.max(1, Math.ceil(cashRows / CASH_PAGE_SIZE));
+    if (totalPages > 1) {
+      const prev = new ButtonBuilder()
+        .setCustomId(encodeWhoisCustomId("cash", userId, Math.max(1, cashPage - 1)))
+        .setLabel("Prev")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(cashPage <= 1);
+      const next = new ButtonBuilder()
+        .setCustomId(encodeWhoisCustomId("cash", userId, Math.min(totalPages, cashPage + 1)))
+        .setLabel("Next")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(cashPage >= totalPages);
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(prev, next));
+    }
+  }
+
+  if (section === "ownership") {
+    const totalPages = Math.max(1, Math.ceil(ownershipGroupsCount / OWNERSHIP_GROUPS_PER_PAGE));
+    if (totalPages > 1) {
+      const prev = new ButtonBuilder()
+        .setCustomId(encodeWhoisCustomId("ownership", userId, Math.max(1, ownershipPage - 1)))
+        .setLabel("Prev")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(ownershipPage <= 1);
+      const next = new ButtonBuilder()
+        .setCustomId(encodeWhoisCustomId("ownership", userId, Math.min(totalPages, ownershipPage + 1)))
+        .setLabel("Next")
+        .setStyle(ButtonStyle.Secondary)
+        .setDisabled(ownershipPage >= totalPages);
+      rows.push(new ActionRowBuilder<ButtonBuilder>().addComponents(prev, next));
+    }
+  }
+
+  return rows;
+}
+
+function encodeWhoisCustomId(section: WhoisSection, userId: string, page: number) {
+  return `whois:${section}:${userId}:${page}`;
+}
+
+function decodeWhoisCustomId(customId: string) {
+  if (!customId.startsWith("whois:")) {
+    return null;
+  }
+  const parts = customId.split(":");
+  if (parts.length !== 4) {
+    return null;
+  }
+  const section = parts[1] as WhoisSection;
+  if (section !== "cash" && section !== "ownership" && section !== "overview") {
+    return null;
+  }
+  const userId = parts[2];
+  const page = Number(parts[3]);
+  if (!Number.isFinite(page) || page < 1) {
+    return null;
+  }
+  return { section, userId, page };
+}
+
+function cashRowsSorted(rows: PlayerCashLogRow[]) {
+  return [...rows].sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0));
+}
+
+function formatDelta(value: number) {
+  const abs = Math.abs(value);
+  return new Intl.NumberFormat("en-US").format(abs);
 }
 
 async function getWhoisSearchResults(query: string) {
@@ -359,6 +765,35 @@ async function getWhoisSearchResults(query: string) {
   const results = await botPlayerSearch(query);
   whoisSearchCache.set(key, { at: now, results });
   return results;
+}
+
+async function getWhoisData(robloxUserId: string) {
+  const now = Date.now();
+  const cached = whoisDataCache.get(robloxUserId);
+  if (cached && now - cached.at < WHOIS_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  const [detail, cashLog, entitlements] = await Promise.all([
+    getPlayerDetail(robloxUserId),
+    getPlayerCashLog(robloxUserId, 200),
+    getPlayerEntitlements(robloxUserId)
+  ]);
+
+  if (!detail) {
+    return null;
+  }
+
+  console.log(`[whois] id=${robloxUserId} cashRows=${cashLog.rows.length} buses=${entitlements.buses.length} wraps=${entitlements.wraps.length}`);
+
+  const entry: WhoisDataCacheEntry = {
+    at: now,
+    detail,
+    cashRows: cashLog.rows,
+    entitlements
+  };
+  whoisDataCache.set(robloxUserId, entry);
+  return entry;
 }
 
 function buildWhoisChoice(player: { userId: string; username?: string; online?: boolean; lastSeen?: string; serverId?: string }) {
@@ -378,128 +813,6 @@ function buildWhoisChoice(player: { userId: string; username?: string; online?: 
     name: truncateLabel(label, 100),
     value: player.userId
   };
-}
-
-function buildCashLogLines(cashLog: PlayerCashLogItem[], max: number) {
-  const lines = cashLog
-    .filter((entry) => entry.cash !== undefined)
-    .slice(0, max)
-    .map((entry) => {
-      const cash = formatCurrency(entry.cash as number);
-      const source = entry.source ? ` (${entry.source})` : "";
-      const time = entry.ts ? formatRelativeTime(entry.ts) : null;
-      return time ? `${cash}${source} - ${time}` : `${cash}${source}`;
-    });
-
-  return truncateLines(lines, 1024);
-}
-
-function buildOwnershipSummary(
-  entitlements: PlayerEntitlementItem[],
-  catalog: EntitlementCatalogItem[],
-  maxBuses: number,
-  maxWraps: number
-) {
-  const catalogMap = new Map(catalog.map((item) => [item.entitlementId, item]));
-  const buses: OwnershipEntry[] = [];
-  const wraps: OwnershipEntry[] = [];
-
-  for (const entry of entitlements) {
-    const item = catalogMap.get(entry.entitlementId);
-    const category = detectCategory(item);
-    const label = formatOwnershipLabel(entry.entitlementId, item, category);
-    const status = entry.owned ? "Owned" : "Access";
-    const updatedAt = entry.updatedAt;
-    const ownershipEntry: OwnershipEntry = { label, status, updatedAt };
-
-    if (category === "wrap") {
-      wraps.push(ownershipEntry);
-    } else {
-      buses.push(ownershipEntry);
-    }
-  }
-
-  const summary = buildOwnershipCounts(entitlements, catalogMap);
-  const busLines = formatOwnershipLines(buses, maxBuses);
-  const wrapLines = formatOwnershipLines(wraps, maxWraps);
-
-  return { summary, busLines, wrapLines };
-}
-
-type OwnershipEntry = {
-  label: string;
-  status: "Owned" | "Access";
-  updatedAt?: string;
-};
-
-function buildOwnershipCounts(
-  entitlements: PlayerEntitlementItem[],
-  catalogMap: Map<string, EntitlementCatalogItem>
-) {
-  let busesOwned = 0;
-  let busesAccess = 0;
-  let wrapsOwned = 0;
-  let wrapsAccess = 0;
-
-  for (const entry of entitlements) {
-    const item = catalogMap.get(entry.entitlementId);
-    const category = detectCategory(item);
-    if (category === "wrap") {
-      if (entry.owned) {
-        wrapsOwned += 1;
-      } else {
-        wrapsAccess += 1;
-      }
-    } else {
-      if (entry.owned) {
-        busesOwned += 1;
-      } else {
-        busesAccess += 1;
-      }
-    }
-  }
-
-  return `Buses: Owned ${busesOwned}, Access ${busesAccess}\nWraps: Owned ${wrapsOwned}, Access ${wrapsAccess}`;
-}
-
-function formatOwnershipLines(entries: OwnershipEntry[], max: number) {
-  const lines = entries.slice(0, max).map((entry) => {
-    const time = entry.updatedAt ? formatRelativeTime(entry.updatedAt) : null;
-    return time
-      ? `${entry.label} - ${entry.status} (last changed ${time})`
-      : `${entry.label} - ${entry.status}`;
-  });
-
-  return truncateLines(lines, 1024, entries.length > max);
-}
-
-function detectCategory(item?: EntitlementCatalogItem) {
-  if (!item) {
-    return "bus";
-  }
-  const type = item.type?.toLowerCase() ?? "";
-  if (type.includes("wrap")) {
-    return "wrap";
-  }
-  if (type.includes("bus") || type.includes("vehicle")) {
-    return "bus";
-  }
-  const name = item.name?.toLowerCase() ?? "";
-  if (name.includes("wrap")) {
-    return "wrap";
-  }
-  return "bus";
-}
-
-function formatOwnershipLabel(entitlementId: string, item: EntitlementCatalogItem | undefined, category: string) {
-  if (!item) {
-    return entitlementId;
-  }
-  const base = item.model ?? item.name ?? entitlementId;
-  if (category === "wrap" && item.busModel) {
-    return `${base} (${item.busModel})`;
-  }
-  return base;
 }
 
 function truncateLines(lines: string[], maxLength: number, forceMore = false) {
@@ -557,7 +870,10 @@ function formatRelativeTime(value?: string | number | null) {
   return `<t:${unix}:R>`;
 }
 
-function toUnixSeconds(value: string | number) {
+function toUnixSeconds(value: string | number | undefined) {
+  if (value === undefined) {
+    return null;
+  }
   if (typeof value === "number" && Number.isFinite(value)) {
     return value > 1e12 ? Math.floor(value / 1000) : Math.floor(value);
   }

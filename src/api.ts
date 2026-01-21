@@ -1,4 +1,4 @@
-﻿import { fetch } from "undici";
+import { fetch } from "undici";
 import { env } from "./env.js";
 
 export type Summary = {
@@ -68,17 +68,32 @@ export type PlayerDetail = {
   groupRank?: number;
 };
 
-export type PlayerCashLogItem = {
+export type PlayerCashLogRow = {
+  ts?: number;
   cash?: number;
-  ts?: string | number;
   source?: string;
+  serverId?: string | null;
 };
 
-export type PlayerEntitlementItem = {
-  entitlementId: string;
-  owned: boolean;
-  access: boolean;
-  updatedAt?: string;
+export type PlayerCashLogResponse = {
+  robloxUserId?: string;
+  rows: PlayerCashLogRow[];
+};
+
+export type PlayerEntitlementEntry = {
+  key: string;
+  owned?: number | boolean;
+  access?: number | boolean;
+  lastChangedAt?: string | number;
+  firstSeenAt?: string | number;
+  lastSource?: string;
+  lastServerId?: string | null;
+};
+
+export type PlayerEntitlementsResponse = {
+  robloxUserId?: string;
+  buses: PlayerEntitlementEntry[];
+  wraps: PlayerEntitlementEntry[];
 };
 
 export type EntitlementCatalogItem = {
@@ -108,7 +123,7 @@ const baseHeaders = {
   Authorization: `Bearer ${env.NETDASH_BEARER_TOKEN}`
 };
 
-async function fetchJson<T>(url: string, retries = 2): Promise<T> {
+async function fetchWithRetries(url: string, retries = 2): Promise<Awaited<ReturnType<typeof fetch>>> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
@@ -119,11 +134,7 @@ async function fetchJson<T>(url: string, retries = 2): Promise<T> {
           continue;
         }
       }
-      if (!res.ok) {
-        const text = await res.text();
-        throw new Error(`Request failed ${res.status}: ${text}`);
-      }
-      return (await res.json()) as T;
+      return res;
     } catch (err) {
       lastError = err;
       if (attempt < retries) {
@@ -133,6 +144,15 @@ async function fetchJson<T>(url: string, retries = 2): Promise<T> {
     }
   }
   throw lastError instanceof Error ? lastError : new Error("Request failed");
+}
+
+async function fetchJson<T>(url: string, retries = 2): Promise<T> {
+  const res = await fetchWithRetries(url, retries);
+  if (!res.ok) {
+    const text = await res.text();
+    throw new Error(`Request failed ${res.status}: ${text}`);
+  }
+  return (await res.json()) as T;
 }
 
 export async function getSummary(): Promise<Summary> {
@@ -238,7 +258,7 @@ export async function botPlayerSearch(query: string): Promise<BotPlayerSearchIte
 
 export async function botPlayerDetail(userId: string): Promise<BotPlayerDetail | null> {
   const url = `${env.NETDASH_API_BASE}/bot/players/${encodeURIComponent(userId)}`;
-  const res = await fetch(url, { headers: baseHeaders });
+  const res = await fetchWithRetries(url);
   if (res.status === 404) {
     return null;
   }
@@ -255,11 +275,12 @@ export async function botPlayerDetail(userId: string): Promise<BotPlayerDetail |
 
 export async function getPlayerDetail(robloxUserId: string): Promise<PlayerDetail | null> {
   const url = `${env.NETDASH_API_BASE}/players/${encodeURIComponent(robloxUserId)}`;
-  const res = await fetch(url, { headers: baseHeaders });
+  const res = await fetchWithRetries(url);
   if (res.status === 404) {
     return null;
   }
   if (!res.ok) {
+    console.log(`[whois] endpoint /players/${robloxUserId} status ${res.status}`);
     const text = await res.text();
     throw new Error(`Request failed ${res.status}: ${text}`);
   }
@@ -270,24 +291,26 @@ export async function getPlayerDetail(robloxUserId: string): Promise<PlayerDetai
   return normalizePlayerDetail(data, robloxUserId);
 }
 
-export async function getPlayerCashLog(robloxUserId: string, limit = 10): Promise<PlayerCashLogItem[]> {
+export async function getPlayerCashLog(robloxUserId: string, limit = 200): Promise<PlayerCashLogResponse> {
   const url = `${env.NETDASH_API_BASE}/players/${encodeURIComponent(robloxUserId)}/cash-log?limit=${limit}`;
-  try {
-    const data = await fetchJson<unknown>(url);
-    return normalizeCashLog(data);
-  } catch {
-    return [];
+  const res = await fetchWithRetries(url);
+  if (!res.ok) {
+    console.log(`[whois] endpoint /players/${robloxUserId}/cash-log status ${res.status}`);
+    return { robloxUserId, rows: [] };
   }
+  const data = (await res.json()) as unknown;
+  return normalizeCashLogResponse(data, robloxUserId);
 }
 
-export async function getPlayerEntitlements(robloxUserId: string): Promise<PlayerEntitlementItem[]> {
+export async function getPlayerEntitlements(robloxUserId: string): Promise<PlayerEntitlementsResponse> {
   const url = `${env.NETDASH_API_BASE}/players/${encodeURIComponent(robloxUserId)}/entitlements`;
-  try {
-    const data = await fetchJson<unknown>(url);
-    return normalizePlayerEntitlements(data);
-  } catch {
-    return [];
+  const res = await fetchWithRetries(url);
+  if (!res.ok) {
+    console.log(`[whois] endpoint /players/${robloxUserId}/entitlements status ${res.status}`);
+    return { robloxUserId, buses: [], wraps: [] };
   }
+  const data = (await res.json()) as unknown;
+  return normalizePlayerEntitlementsResponse(data, robloxUserId);
 }
 
 export async function getEntitlementsCatalog(): Promise<EntitlementCatalogItem[]> {
@@ -295,7 +318,13 @@ export async function getEntitlementsCatalog(): Promise<EntitlementCatalogItem[]
   if (catalogCache.value && now - catalogCache.at < 10 * 60 * 1000) {
     return catalogCache.value;
   }
-  const data = await fetchJson<unknown>(`${env.NETDASH_API_BASE}/entitlements/catalog`);
+  const url = `${env.NETDASH_API_BASE}/entitlements/catalog`;
+  const res = await fetchWithRetries(url);
+  if (!res.ok) {
+    console.log(`[whois] endpoint /entitlements/catalog status ${res.status}`);
+    return catalogCache.value ?? [];
+  }
+  const data = (await res.json()) as unknown;
   const catalog = normalizeCatalog(data);
   catalogCache.value = catalog;
   catalogCache.at = now;
@@ -388,72 +417,76 @@ function normalizePlayerDetail(item: Record<string, unknown>, fallbackUserId: st
   };
 }
 
-function normalizeCashLog(data: unknown): PlayerCashLogItem[] {
-  const list = Array.isArray(data)
-    ? data
-    : isRecord(data) && Array.isArray(data.logs)
-    ? data.logs
-    : isRecord(data) && Array.isArray(data.cashLog)
-    ? data.cashLog
-    : [];
+function normalizeCashLogResponse(data: unknown, fallbackUserId: string): PlayerCashLogResponse {
+  if (isRecord(data) && Array.isArray(data.rows)) {
+    return {
+      robloxUserId: pickString(data, ["robloxUserId", "userId"]) ?? fallbackUserId,
+      rows: normalizeCashLogRows(data.rows)
+    };
+  }
+  if (Array.isArray(data)) {
+    return {
+      robloxUserId: fallbackUserId,
+      rows: normalizeCashLogRows(data)
+    };
+  }
+  return { robloxUserId: fallbackUserId, rows: [] };
+}
 
-  return list
+function normalizeCashLogRows(rows: unknown[]): PlayerCashLogRow[] {
+  return rows
     .filter((entry): entry is Record<string, unknown> => isRecord(entry))
     .map((entry) => {
       const cash = pickNumber(entry, ["cash", "amount", "value", "balance"]);
-      const ts = pickString(entry, ["ts", "timestamp", "createdAt", "created_at", "time", "at"])
-        ?? pickNumber(entry, ["ts", "timestamp", "time", "at"]);
+      const ts = pickNumber(entry, ["ts", "timestamp", "createdAt", "created_at", "time", "at"]);
       const source = pickString(entry, ["source", "type", "reason", "interval"]);
-      return { cash, ts, source };
+      const serverId = pickString(entry, ["serverId", "server_id"]) ?? null;
+      return { cash, ts, source, serverId };
     })
     .filter((entry) => entry.cash !== undefined || entry.ts !== undefined || entry.source !== undefined);
 }
 
-function normalizePlayerEntitlements(data: unknown): PlayerEntitlementItem[] {
-  if (Array.isArray(data)) {
-    return data
-      .filter((entry): entry is Record<string, unknown> => isRecord(entry))
-      .map((entry) => normalizeEntitlementEntry(entry))
-      .filter((entry): entry is PlayerEntitlementItem => Boolean(entry));
-  }
+function normalizePlayerEntitlementsResponse(data: unknown, fallbackUserId: string): PlayerEntitlementsResponse {
   if (isRecord(data)) {
-    const owned = Array.isArray(data.owned) ? data.owned : [];
-    const access = Array.isArray(data.access) ? data.access : [];
-    if (owned.length || access.length) {
-      const ownedEntries = owned
-        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
-        .map((entry) => normalizeEntitlementEntry(entry, true));
-      const accessEntries = access
-        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
-        .map((entry) => normalizeEntitlementEntry(entry, false));
-      return [...ownedEntries, ...accessEntries].filter((entry): entry is PlayerEntitlementItem => Boolean(entry));
-    }
-    if (Array.isArray(data.entitlements)) {
-      return data.entitlements
-        .filter((entry): entry is Record<string, unknown> => isRecord(entry))
-        .map((entry) => normalizeEntitlementEntry(entry))
-        .filter((entry): entry is PlayerEntitlementItem => Boolean(entry));
-    }
+    const buses = Array.isArray(data.buses) ? data.buses : [];
+    const wraps = Array.isArray(data.wraps) ? data.wraps : [];
+    return {
+      robloxUserId: pickString(data, ["robloxUserId", "userId"]) ?? fallbackUserId,
+      buses: normalizeEntitlementEntries(buses),
+      wraps: normalizeEntitlementEntries(wraps)
+    };
   }
-  return [];
+  return { robloxUserId: fallbackUserId, buses: [], wraps: [] };
 }
 
-function normalizeEntitlementEntry(entry: Record<string, unknown>, ownedOverride?: boolean): PlayerEntitlementItem | null {
-  const entitlementId = pickString(entry, ["entitlementId", "id", "entitlement", "key", "sku"]);
-  if (!entitlementId) {
+function normalizeEntitlementEntries(entries: unknown[]): PlayerEntitlementEntry[] {
+  return entries
+    .filter((entry): entry is Record<string, unknown> => isRecord(entry))
+    .map((entry) => normalizeEntitlementEntry(entry))
+    .filter((entry): entry is PlayerEntitlementEntry => Boolean(entry));
+}
+
+function normalizeEntitlementEntry(entry: Record<string, unknown>): PlayerEntitlementEntry | null {
+  const key = pickString(entry, ["key", "entitlementId", "id", "entitlement", "sku"]);
+  if (!key) {
     return null;
   }
-  const owned = ownedOverride ?? pickBoolean(entry, ["owned", "isOwned"]) ?? false;
-  const access = !owned && (pickBoolean(entry, ["access", "hasAccess"]) ?? false);
-  const status = pickString(entry, ["status", "state"]);
-  const normalizedOwned = owned || status === "owned";
-  const normalizedAccess = access || status === "access";
-  const updatedAt = pickString(entry, ["updatedAt", "updated_at", "changedAt", "ts"]);
+  const owned = pickBoolean(entry, ["owned", "isOwned"]) ?? pickNumber(entry, ["owned"]) ?? undefined;
+  const access = pickBoolean(entry, ["access", "hasAccess"]) ?? pickNumber(entry, ["access"]) ?? undefined;
+  const lastChangedAt = pickString(entry, ["lastChangedAt", "updatedAt", "updated_at", "changedAt", "ts"])
+    ?? pickNumber(entry, ["lastChangedAt", "ts"]);
+  const firstSeenAt = pickString(entry, ["firstSeenAt", "first_seen_at"]) ?? pickNumber(entry, ["firstSeenAt"]);
+  const lastSource = pickString(entry, ["lastSource", "source"]);
+  const lastServerId = pickString(entry, ["lastServerId", "serverId", "server_id"]) ?? null;
+
   return {
-    entitlementId,
-    owned: normalizedOwned,
-    access: normalizedAccess,
-    updatedAt
+    key,
+    owned,
+    access,
+    lastChangedAt,
+    firstSeenAt,
+    lastSource,
+    lastServerId
   };
 }
 
