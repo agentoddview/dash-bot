@@ -62,25 +62,30 @@ export function decodeServersCustomId(customId: string): ServersButtonParams | n
 }
 
 export function encodeServerRefreshCustomId(serverId: string, invokerId: string) {
-  return `${serverRefreshPrefix}:refresh:id=${serverId}:i=${invokerId}`;
+  return `${serverRefreshPrefix}:refresh:id=${encodeURIComponent(serverId)}:i=${invokerId}`;
 }
 
 export function decodeServerRefreshCustomId(customId: string): ServerRefreshParams | null {
-  if (!customId.startsWith(`${serverRefreshPrefix}:refresh:`)) {
+  const prefix = `${serverRefreshPrefix}:refresh:id=`;
+  if (!customId.startsWith(prefix)) {
     return null;
   }
-  const parts = customId.split(":");
-  if (parts.length !== 4) {
+  const invokerIndex = customId.lastIndexOf(":i=");
+  if (invokerIndex <= prefix.length) {
     return null;
   }
-  const idPart = parts[2];
-  const invokerPart = parts[3];
-  if (!idPart.startsWith("id=") || !invokerPart.startsWith("i=")) {
+  const encodedId = customId.slice(prefix.length, invokerIndex);
+  const invokerId = customId.slice(invokerIndex + 3);
+  if (!encodedId || !invokerId) {
     return null;
   }
-  const serverId = idPart.slice(3);
-  const invokerId = invokerPart.slice(2);
-  if (!serverId || !invokerId) {
+  let serverId: string;
+  try {
+    serverId = decodeURIComponent(encodedId);
+  } catch {
+    return null;
+  }
+  if (!serverId) {
     return null;
   }
   return { serverId, invokerId };
