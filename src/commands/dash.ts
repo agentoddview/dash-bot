@@ -9,6 +9,7 @@
   EmbedBuilder,
   InteractionEditReplyOptions,
   InteractionReplyOptions,
+  PermissionsBitField,
   SlashCommandBuilder
 } from "discord.js";
 import {
@@ -41,10 +42,8 @@ import {
   buildServerJoinButtons,
   decodeServerRefreshCustomId,
   decodeServersCustomId,
-  decodeServersRefreshCustomId,
   encodeServerRefreshCustomId,
   encodeServersCustomId,
-  encodeServersRefreshCustomId,
   ServersPageParams
 } from "../ui/components.js";
 import { getServerColor } from "../ui/colors.js";
@@ -187,31 +186,59 @@ export async function handleHealthCommand(interaction: ChatInputCommandInteracti
 }
 
 export async function handleServersButton(interaction: ButtonInteraction) {
-  const pageParams = decodeServersCustomId(interaction.customId);
-  const refreshParams = decodeServersRefreshCustomId(interaction.customId);
-  const serverRefreshId = decodeServerRefreshCustomId(interaction.customId);
+  try {
+    const pageParams = decodeServersCustomId(interaction.customId);
+    const serverRefreshParams = decodeServerRefreshCustomId(interaction.customId);
 
-  if (!pageParams && !refreshParams && !serverRefreshId) {
-    return;
-  }
+    if (!pageParams && !serverRefreshParams) {
+      return;
+    }
 
-  const allowed = serverRefreshId || refreshParams
-    ? await ensureRefreshPermissions(interaction)
-    : await ensurePermissions(interaction);
-  if (!allowed) {
-    return;
-  }
+    const deferred = await safeDeferUpdate(interaction);
+    if (!deferred) {
+      return;
+    }
 
-  if (serverRefreshId) {
-    await handleServerRefresh(interaction, serverRefreshId);
-    return;
-  }
+    if (serverRefreshParams) {
+      const allowed = await canRefreshServers(interaction, serverRefreshParams.invokerId);
+      if (!allowed) {
+        await safeFollowUp(interaction, "You don't have access to refresh.");
+        return;
+      }
+      await handleServerRefresh(interaction, serverRefreshParams.serverId, serverRefreshParams.invokerId);
+      return;
+    }
 
-  const params = refreshParams ?? pageParams;
-  if (!params) {
-    return;
+    if (!pageParams) {
+      return;
+    }
+
+    if (pageParams.action === "refresh") {
+      const allowed = await canRefreshServers(interaction, pageParams.invokerId);
+      if (!allowed) {
+        await safeFollowUp(interaction, "You don't have access to refresh.");
+        return;
+      }
+    } else {
+      const allowed = await ensurePermissions(interaction);
+      if (!allowed) {
+        return;
+      }
+    }
+
+    await handleServersPageUpdate(
+      interaction,
+      pageParams.page,
+      pageParams.sort,
+      pageParams.action === "refresh",
+      pageParams.invokerId
+    );
+  } catch (err) {
+    if (isIgnorableInteractionError(err)) {
+      return;
+    }
+    console.error("servers button failed", err);
   }
-  await handleServersPageUpdate(interaction, params.page, params.sort, Boolean(refreshParams));
 }
 
 export async function handleWhoisButton(interaction: ButtonInteraction) {
@@ -337,7 +364,14 @@ async function handleServers(
       return;
     }
     const { embeds, files } = await buildServerEmbedsWithMaps(result.servers, result.displayLabels);
-    const components = buildServersComponents(result.servers, result.displayLabels, result.page, result.totalPages, sort);
+    const components = buildServersComponents(
+      result.servers,
+      result.displayLabels,
+      result.page,
+      result.totalPages,
+      sort,
+      interaction.user.id
+    );
     await replyOrEdit(interaction, { embeds, components, files });
   } catch (err) {
     console.error("servers fetch failed", err);
@@ -351,44 +385,46 @@ async function handleServersPageUpdate(
   interaction: ButtonInteraction,
   page: number,
   sort: ServersPageParams["sort"],
-  isRefresh: boolean
+  isRefresh: boolean,
+  invokerId: string
 ) {
   try {
     const data = await fetchServersForList();
     const result = buildServersEmbed(data, page, sort, SERVERS_PAGE_SIZE);
     if (result.embeds.length === 0) {
-      await interaction.update({
+      await safeEditReply(interaction, {
         embeds: [buildNoticeEmbed("NetDash Servers", "No servers online.")],
         components: []
       });
       return;
     }
     const { embeds, files } = await buildServerEmbedsWithMaps(result.servers, result.displayLabels, isRefresh);
-    const components = buildServersComponents(result.servers, result.displayLabels, result.page, result.totalPages, sort);
-    await interaction.update({ embeds, components, files });
+    const components = buildServersComponents(
+      result.servers,
+      result.displayLabels,
+      result.page,
+      result.totalPages,
+      sort,
+      invokerId
+    );
+    await safeEditReply(interaction, { embeds, components, files });
   } catch (err) {
     console.error("servers fetch failed", err);
     if (isRefresh) {
-      await interaction.reply({
-        embeds: [buildNoticeEmbed("NetDash Servers", "Could not refresh right now. Try again soon.")],
-        ephemeral: true
-      });
+      await safeFollowUp(interaction, "Could not refresh right now. Try again soon.");
       return;
     }
-    await interaction.reply({
+    await safeEditReply(interaction, {
       embeds: [buildNoticeEmbed("NetDash Servers", "Could not load servers right now. Try again soon.")]
     });
   }
 }
 
-async function handleServerRefresh(interaction: ButtonInteraction, serverId: string) {
+async function handleServerRefresh(interaction: ButtonInteraction, serverId: string, invokerId: string) {
   try {
     const data = await getServerRawById(serverId);
     if (!data) {
-      await interaction.reply({
-        embeds: [buildNoticeEmbed("NetDash Server", "Server not found.")],
-        ephemeral: true
-      });
+      await safeFollowUp(interaction, "Server not found.");
       return;
     }
     const servers = await fetchServersForList();
@@ -396,15 +432,12 @@ async function handleServerRefresh(interaction: ButtonInteraction, serverId: str
     const actualId = pickString(data, ["id", "serverId"]) ?? serverId;
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
-    const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
+    const components = buildServerComponents(data, displayLabel ?? undefined, actualId, invokerId);
     const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId, displayLabel, { force: true });
-    await interaction.update({ embeds: [mappedEmbed], components, files: file ? [file] : [] });
+    await safeEditReply(interaction, { embeds: [mappedEmbed], components, files: file ? [file] : [] });
   } catch (err) {
     console.error("server refresh failed", err);
-    await interaction.reply({
-      embeds: [buildNoticeEmbed("NetDash Server", "Could not refresh right now. Try again soon.")],
-      ephemeral: true
-    });
+    await safeFollowUp(interaction, "Could not refresh right now. Try again soon.");
   }
 }
 
@@ -413,10 +446,11 @@ function buildServersComponents(
   displayLabels: string[],
   page: number,
   totalPages: number,
-  sort: ServersPageParams["sort"]
+  sort: ServersPageParams["sort"],
+  invokerId: string
 ) {
   const rows = buildServerJoinButtons(servers, displayLabels);
-  const controls = buildServersControlButtons(page, totalPages, sort);
+  const controls = buildServersControlButtons(page, totalPages, sort, invokerId);
   return appendControlsToRows(rows, controls);
 }
 
@@ -474,29 +508,35 @@ async function attachServerMapToEmbed(
 function buildServerComponents(
   server: Record<string, unknown>,
   displayLabel: string | undefined,
-  serverId: string
+  serverId: string,
+  invokerId: string
 ) {
   const rows = buildServerJoinButtons([server], displayLabel ? [displayLabel] : undefined);
   const refreshButton = new ButtonBuilder()
-    .setCustomId(encodeServerRefreshCustomId(serverId))
+    .setCustomId(encodeServerRefreshCustomId(serverId, invokerId))
     .setLabel("Refresh")
     .setStyle(ButtonStyle.Secondary);
   return appendControlsToRows(rows, [refreshButton]);
 }
 
-function buildServersControlButtons(page: number, totalPages: number, sort: ServersPageParams["sort"]) {
+function buildServersControlButtons(
+  page: number,
+  totalPages: number,
+  sort: ServersPageParams["sort"],
+  invokerId: string
+) {
   const buttons: ButtonBuilder[] = [];
   if (Number.isFinite(totalPages) && totalPages > 1) {
     buttons.push(
       new ButtonBuilder()
-        .setCustomId(encodeServersCustomId({ page: Math.max(1, page - 1), sort }))
+        .setCustomId(encodeServersCustomId({ action: "prev", page: Math.max(1, page - 1), sort, invokerId }))
         .setLabel("Prev")
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(page <= 1)
     );
     buttons.push(
       new ButtonBuilder()
-        .setCustomId(encodeServersCustomId({ page: Math.min(totalPages, page + 1), sort }))
+        .setCustomId(encodeServersCustomId({ action: "next", page: Math.min(totalPages, page + 1), sort, invokerId }))
         .setLabel("Next")
         .setStyle(ButtonStyle.Secondary)
         .setDisabled(page >= totalPages)
@@ -504,7 +544,7 @@ function buildServersControlButtons(page: number, totalPages: number, sort: Serv
   }
   buttons.push(
     new ButtonBuilder()
-      .setCustomId(encodeServersRefreshCustomId({ page, sort }))
+      .setCustomId(encodeServersCustomId({ action: "refresh", page, sort, invokerId }))
       .setLabel("Refresh")
       .setStyle(ButtonStyle.Secondary)
   );
@@ -552,7 +592,7 @@ async function handleServerById(interaction: ChatInputCommandInteraction, server
     const actualId = pickString(data, ["id", "serverId"]) ?? serverId;
     const displayLabel = labelMap.get(actualId);
     const embed = buildServerCardEmbed(data, displayLabel);
-    const components = buildServerComponents(data, displayLabel ?? undefined, actualId);
+    const components = buildServerComponents(data, displayLabel ?? undefined, actualId, interaction.user.id);
     const { embed: mappedEmbed, file } = await attachServerMapToEmbed(embed, actualId, displayLabel);
     await replyOrEdit(interaction, { embeds: [mappedEmbed], components, files: file ? [file] : [] });
   } catch (err) {
@@ -1323,52 +1363,45 @@ async function ensurePermissions(
     const result = await checkPermissions(interaction.user.id, level);
     if (!result.allowed) {
       const message = permissionMessage(result.reason);
-      await interaction.reply({
-        embeds: [buildNoticeEmbed("Access denied", message)]
-      });
+      if (interaction.isRepliable() && (interaction.deferred || interaction.replied)) {
+        if (interaction.isButton()) {
+          await safeFollowUp(interaction, message);
+        } else {
+          await interaction.followUp({
+            embeds: [buildNoticeEmbed("Access denied", message)],
+            ephemeral: true
+          });
+        }
+      } else {
+        await interaction.reply({
+          embeds: [buildNoticeEmbed("Access denied", message)]
+        });
+      }
       return false;
     }
   } catch (err) {
     console.error("permissions check failed", err);
-    await interaction.reply({
-      embeds: [buildNoticeEmbed("Permissions", permissionMessage("backend_error"))]
-    });
+    const message = permissionMessage("backend_error");
+    if (interaction.isRepliable() && (interaction.deferred || interaction.replied)) {
+      if (interaction.isButton()) {
+        await safeFollowUp(interaction, message);
+      } else {
+        await interaction.followUp({
+          embeds: [buildNoticeEmbed("Permissions", message)],
+          ephemeral: true
+        });
+      }
+    } else {
+      await interaction.reply({
+        embeds: [buildNoticeEmbed("Permissions", message)]
+      });
+    }
     return false;
   }
   return true;
 }
 
-async function ensureRefreshPermissions(interaction: ButtonInteraction) {
-  try {
-    const result = await checkPermissions(interaction.user.id, "refresh");
-    if (!result.allowed || result.level !== "super") {
-      await interaction.reply({
-        embeds: [buildNoticeEmbed("Refresh", "You don't have access to refresh.")],
-        ephemeral: true
-      });
-      return false;
-    }
-  } catch (err) {
-    console.error("permissions check failed", err);
-    await interaction.reply({
-      embeds: [buildNoticeEmbed("Refresh", "Permissions check failed. Try again in a minute.")],
-      ephemeral: true
-    });
-    return false;
-  }
 
-  const now = Date.now();
-  const last = refreshCooldowns.get(interaction.user.id);
-  if (last && now - last < REFRESH_COOLDOWN_MS) {
-    await interaction.reply({
-      embeds: [buildNoticeEmbed("Refresh", "Please wait a moment before refreshing again.")],
-      ephemeral: true
-    });
-    return false;
-  }
-  refreshCooldowns.set(interaction.user.id, now);
-  return true;
-}
 
 function permissionMessage(reason?: string) {
   switch (reason) {
@@ -1398,3 +1431,113 @@ function logMapErrorOnce(serverId: string, error: MapFetchError, err?: unknown) 
   }
   console.warn(message);
 }
+
+async function canRefreshServers(interaction: ButtonInteraction, invokerId: string) {
+  const now = Date.now();
+  const last = refreshCooldowns.get(interaction.user.id);
+  if (last && now - last < REFRESH_COOLDOWN_MS) {
+    await safeFollowUp(interaction, "Please wait a moment before refreshing again.");
+    return false;
+  }
+
+  if (interaction.user.id === invokerId) {
+    refreshCooldowns.set(interaction.user.id, now);
+    return true;
+  }
+
+  if (interaction.memberPermissions?.has(PermissionsBitField.Flags.Administrator)) {
+    refreshCooldowns.set(interaction.user.id, now);
+    return true;
+  }
+
+  const roleIds = getSuperDonatorRoleIds();
+  if (roleIds.length === 0) {
+    return false;
+  }
+
+  const member = await resolveGuildMember(interaction);
+  if (!member) {
+    return false;
+  }
+  const hasRole = roleIds.some((roleId) => member.roles.cache.has(roleId));
+  if (hasRole) {
+    refreshCooldowns.set(interaction.user.id, now);
+    return true;
+  }
+  return false;
+}
+
+function getSuperDonatorRoleIds() {
+  const combined = [env.SUPER_DONATOR_ROLE_IDS, env.SUPER_DONATOR_ROLE_ID]
+    .filter((value): value is string => Boolean(value));
+  if (combined.length === 0) {
+    return [];
+  }
+  return combined
+    .join(",")
+    .split(",")
+    .map((value) => value.trim())
+    .filter((value) => value.length > 0);
+}
+
+async function resolveGuildMember(interaction: ButtonInteraction) {
+  if (!interaction.guild) {
+    return null;
+  }
+  const member = interaction.member;
+  if (member && "roles" in member && member.roles && "cache" in member.roles) {
+    return member;
+  }
+  try {
+    return await interaction.guild.members.fetch(interaction.user.id);
+  } catch (err) {
+    console.warn("refresh role lookup failed", err);
+    return null;
+  }
+}
+
+async function safeDeferUpdate(interaction: ButtonInteraction) {
+  try {
+    await interaction.deferUpdate();
+    return true;
+  } catch (err) {
+    if (isIgnorableInteractionError(err)) {
+      return false;
+    }
+    throw err;
+  }
+}
+
+async function safeEditReply(interaction: ButtonInteraction, payload: InteractionEditReplyOptions) {
+  try {
+    await interaction.editReply(payload);
+  } catch (err) {
+    if (isIgnorableInteractionError(err)) {
+      return;
+    }
+    throw err;
+  }
+}
+
+async function safeFollowUp(interaction: ButtonInteraction, message: string) {
+  try {
+    await interaction.followUp({
+      content: message,
+      ephemeral: true
+    });
+  } catch (err) {
+    if (isIgnorableInteractionError(err)) {
+      return;
+    }
+    throw err;
+  }
+}
+
+function isIgnorableInteractionError(err: unknown) {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const code = (err as { code?: number }).code;
+  return code === 10062 || code === 40060;
+}
+

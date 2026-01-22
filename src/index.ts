@@ -19,6 +19,18 @@ client.once(Events.ClientReady, (ready) => {
   console.log(`Logged in as ${ready.user.tag}`);
 });
 
+process.on("unhandledRejection", (err) => {
+  console.error("unhandledRejection", err);
+});
+
+process.on("uncaughtException", (err) => {
+  console.error("uncaughtException", err);
+});
+
+client.on("error", (err) => {
+  console.error("client error", err);
+});
+
 client.on(Events.InteractionCreate, async (interaction: Interaction) => {
   try {
     if (interaction.isChatInputCommand()) {
@@ -62,6 +74,9 @@ client.on(Events.InteractionCreate, async (interaction: Interaction) => {
       await handleServersButton(interaction);
     }
   } catch (err) {
+    if (isIgnorableInteractionError(err)) {
+      return;
+    }
     console.error("interaction error", err);
     if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
       await interaction.reply({
@@ -99,4 +114,12 @@ async function registerCommandsIfReady() {
   } catch (err) {
     console.error("Command registration failed", err);
   }
+}
+
+function isIgnorableInteractionError(err: unknown) {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const code = (err as { code?: number }).code;
+  return code === 10062 || code === 40060;
 }

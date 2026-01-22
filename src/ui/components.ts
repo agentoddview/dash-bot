@@ -7,78 +7,103 @@ export type ServersPageParams = {
   sort: "players" | "name";
 };
 
-const serversCustomIdPrefix = "dash_servers";
-const serversRefreshPrefix = "servers_refresh";
-const serverRefreshPrefix = "server_refresh";
+export type ServersButtonParams = {
+  action: "prev" | "next" | "refresh";
+  page: number;
+  sort: "players" | "name";
+  invokerId: string;
+  requestKey?: string;
+};
 
-export function encodeServersCustomId(params: ServersPageParams) {
-  return `${serversCustomIdPrefix}:${params.page}:${params.sort}`;
+export type ServerRefreshParams = {
+  serverId: string;
+  invokerId: string;
+};
+
+const serversCustomIdPrefix = "servers";
+const serverRefreshPrefix = "server";
+
+export function encodeServersCustomId(params: ServersButtonParams) {
+  const base = `${serversCustomIdPrefix}:${params.action}:p=${params.page}:s=${params.sort}:i=${params.invokerId}`;
+  return params.requestKey ? `${base}:k=${params.requestKey}` : base;
 }
 
-export function decodeServersCustomId(customId: string): ServersPageParams | null {
+export function decodeServersCustomId(customId: string): ServersButtonParams | null {
   if (!customId.startsWith(`${serversCustomIdPrefix}:`)) {
     return null;
   }
   const parts = customId.split(":");
-  if (parts.length !== 3) {
+  if (parts.length < 5 || parts.length > 6) {
     return null;
   }
-  const page = Number(parts[1]);
-  const sort = parts[2] === "name" ? "name" : "players";
+  const action = parts[1];
+  if (action !== "prev" && action !== "next" && action !== "refresh") {
+    return null;
+  }
+  const pagePart = parts[2];
+  const sortPart = parts[3];
+  const invokerPart = parts[4];
+  if (!pagePart.startsWith("p=") || !sortPart.startsWith("s=") || !invokerPart.startsWith("i=")) {
+    return null;
+  }
+  const page = Number(pagePart.slice(2));
+  const sortValue = sortPart.slice(2);
+  const sort = sortValue === "name" ? "name" : "players";
+  const invokerId = invokerPart.slice(2);
   if (!Number.isFinite(page) || page < 1) {
     return null;
   }
-  return { page, sort };
+  if (!invokerId) {
+    return null;
+  }
+  const requestPart = parts[5];
+  const requestKey = requestPart && requestPart.startsWith("k=") ? requestPart.slice(2) : undefined;
+  return { action, page, sort, invokerId, requestKey };
 }
 
-export function encodeServersRefreshCustomId(params: ServersPageParams) {
-  return `${serversRefreshPrefix}:${params.page}:${params.sort}`;
+export function encodeServerRefreshCustomId(serverId: string, invokerId: string) {
+  return `${serverRefreshPrefix}:refresh:id=${serverId}:i=${invokerId}`;
 }
 
-export function decodeServersRefreshCustomId(customId: string): ServersPageParams | null {
-  if (!customId.startsWith(`${serversRefreshPrefix}:`)) {
+export function decodeServerRefreshCustomId(customId: string): ServerRefreshParams | null {
+  if (!customId.startsWith(`${serverRefreshPrefix}:refresh:`)) {
     return null;
   }
   const parts = customId.split(":");
-  if (parts.length !== 3) {
+  if (parts.length !== 4) {
     return null;
   }
-  const page = Number(parts[1]);
-  const sort = parts[2] === "name" ? "name" : "players";
-  if (!Number.isFinite(page) || page < 1) {
+  const idPart = parts[2];
+  const invokerPart = parts[3];
+  if (!idPart.startsWith("id=") || !invokerPart.startsWith("i=")) {
     return null;
   }
-  return { page, sort };
+  const serverId = idPart.slice(3);
+  const invokerId = invokerPart.slice(2);
+  if (!serverId || !invokerId) {
+    return null;
+  }
+  return { serverId, invokerId };
 }
 
-export function encodeServerRefreshCustomId(serverId: string) {
-  return `${serverRefreshPrefix}:${serverId}`;
-}
-
-export function decodeServerRefreshCustomId(customId: string) {
-  if (!customId.startsWith(`${serverRefreshPrefix}:`)) {
-    return null;
-  }
-  const parts = customId.split(":");
-  if (parts.length !== 2) {
-    return null;
-  }
-  return parts[1];
-}
-
-export function buildServersButtons(page: number, totalPages: number, sort: ServersPageParams["sort"]) {
+export function buildServersButtons(
+  page: number,
+  totalPages: number,
+  sort: ServersPageParams["sort"],
+  invokerId: string
+) {
   if (!Number.isFinite(totalPages) || totalPages <= 1) {
     return [];
   }
 
   const prev = new ButtonBuilder()
-    .setCustomId(encodeServersCustomId({ page: Math.max(1, page - 1), sort }))
+    .setCustomId(encodeServersCustomId({ action: "prev", page: Math.max(1, page - 1), sort, invokerId }))
     .setLabel("Prev")
     .setStyle(ButtonStyle.Secondary)
     .setDisabled(page <= 1);
 
   const next = new ButtonBuilder()
-    .setCustomId(encodeServersCustomId({ page: Math.min(totalPages, page + 1), sort }))
+    .setCustomId(encodeServersCustomId({ action: "next", page: Math.min(totalPages, page + 1), sort, invokerId }))
     .setLabel("Next")
     .setStyle(ButtonStyle.Secondary)
     .setDisabled(page >= totalPages);
