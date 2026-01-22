@@ -12,6 +12,7 @@
   PermissionsBitField,
   SlashCommandBuilder
 } from "discord.js";
+import type { GuildMember } from "discord.js";
 import {
   botPlayerSearch,
   EntitlementCatalogItem,
@@ -200,9 +201,9 @@ export async function handleServersButton(interaction: ButtonInteraction) {
     }
 
     if (serverRefreshParams) {
-      const allowed = await canRefreshServers(interaction, serverRefreshParams.invokerId);
-      if (!allowed) {
-        await safeFollowUp(interaction, "You don't have access to refresh.");
+      const refreshCheck = await canRefreshServers(interaction, serverRefreshParams.invokerId);
+      if (!refreshCheck.allowed) {
+        await safeFollowUp(interaction, refreshCheck.message ?? "You don't have access to refresh.");
         return;
       }
       await handleServerRefresh(interaction, serverRefreshParams.serverId, serverRefreshParams.invokerId);
@@ -214,9 +215,9 @@ export async function handleServersButton(interaction: ButtonInteraction) {
     }
 
     if (pageParams.action === "refresh") {
-      const allowed = await canRefreshServers(interaction, pageParams.invokerId);
-      if (!allowed) {
-        await safeFollowUp(interaction, "You don't have access to refresh.");
+      const refreshCheck = await canRefreshServers(interaction, pageParams.invokerId);
+      if (!refreshCheck.allowed) {
+        await safeFollowUp(interaction, refreshCheck.message ?? "You don't have access to refresh.");
         return;
       }
     } else {
@@ -1436,35 +1437,36 @@ async function canRefreshServers(interaction: ButtonInteraction, invokerId: stri
   const now = Date.now();
   const last = refreshCooldowns.get(interaction.user.id);
   if (last && now - last < REFRESH_COOLDOWN_MS) {
-    await safeFollowUp(interaction, "Please wait a moment before refreshing again.");
-    return false;
+    return { allowed: false, message: "Please wait a moment before refreshing again." };
   }
 
   if (interaction.user.id === invokerId) {
     refreshCooldowns.set(interaction.user.id, now);
-    return true;
+    return { allowed: true };
   }
 
   if (interaction.memberPermissions?.has(PermissionsBitField.Flags.Administrator)) {
     refreshCooldowns.set(interaction.user.id, now);
-    return true;
+    return { allowed: true };
   }
 
   const roleIds = getSuperDonatorRoleIds();
   if (roleIds.length === 0) {
-    return false;
+    return { allowed: false, message: "You don't have access to refresh." };
   }
 
-  const member = await resolveGuildMember(interaction);
+  const member = await getFullGuildMember(interaction);
   if (!member) {
-    return false;
+    return { allowed: false, message: "Couldn't verify roles; try again." };
   }
-  const hasRole = roleIds.some((roleId) => member.roles.cache.has(roleId));
+
+  const hasRole = hasSuperDonatorPlus(member, roleIds);
   if (hasRole) {
     refreshCooldowns.set(interaction.user.id, now);
-    return true;
+    return { allowed: true };
   }
-  return false;
+
+  return { allowed: false, message: "You don't have access to refresh." };
 }
 
 function getSuperDonatorRoleIds() {
@@ -1480,13 +1482,9 @@ function getSuperDonatorRoleIds() {
     .filter((value) => value.length > 0);
 }
 
-async function resolveGuildMember(interaction: ButtonInteraction) {
+async function getFullGuildMember(interaction: ButtonInteraction): Promise<GuildMember | null> {
   if (!interaction.guild) {
     return null;
-  }
-  const member = interaction.member;
-  if (member && "roles" in member && member.roles && "cache" in member.roles) {
-    return member;
   }
   try {
     return await interaction.guild.members.fetch(interaction.user.id);
@@ -1494,6 +1492,10 @@ async function resolveGuildMember(interaction: ButtonInteraction) {
     console.warn("refresh role lookup failed", err);
     return null;
   }
+}
+
+function hasSuperDonatorPlus(member: GuildMember, roleIds: string[]) {
+  return roleIds.some((roleId) => member.roles.cache.has(roleId));
 }
 
 async function safeDeferUpdate(interaction: ButtonInteraction) {
@@ -1538,6 +1540,7 @@ function isIgnorableInteractionError(err: unknown) {
     return false;
   }
   const code = (err as { code?: number }).code;
-  return code === 10062 || code === 40060;
+  const status = (err as { status?: number }).status;
+  return code === 10062 || code === 40060 || status === 404;
 }
 
